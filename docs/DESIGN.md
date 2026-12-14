@@ -67,6 +67,10 @@ Copied code is recorded in the README with its origin (MIT); code taken from Aut
 - Graph: `out/index/<key>/<scope>/graph/nodes.jsonl`, `edges.jsonl`, `aliases.jsonl`; every node and edge has
   `provenance: [{chunk_id, source, page}]`. The index (chunks, vectors) and the graph share one folder, keyed by
   `index_keys` including `graph`; `build.json` holds the graph's record under `graph`.
+- Retrieval settings of `graph` and `hybrid-neighbors` live in a top-level `expansion` section (seed_units, max_units,
+  hops, fan_out, units_per_node, direction, relations, exclude_classes; window): not under `graph`, which is an index
+  key, so tuning the expansion never rebuilds the graph. Both systems keep the hybrid context and add at most
+  `expansion.max_units` chunks after it; the trace is `steps["expansion"]` (graphrag_ko.graph_retrieve).
 
 ## 5. Build order
 

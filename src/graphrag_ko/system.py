@@ -1,8 +1,13 @@
 """The baseline system for labkit: BM25 and dense retrieval fused by RRF over page-bounded chunks, tokenized with
 kiwi, and a one-call answer step (`hybrid`). Copied from rag-labkit-ko's `kiwi-bm25` (src/labkit_ko/system.py, commit
 49240fd); changed here: registered as `hybrid`, and `retrieval.method` has no default (the config states it: `hybrid`
-for the baseline, `bm25` for a lexical-only control). The graph systems (`graph`, `hybrid-neighbors`) build on this
-class from M4 (docs/DESIGN.md section 3).
+for the baseline, `bm25` for a lexical-only control).
+
+Two more systems build on this class (graphrag_ko.graph_retrieve): `graph` adds chunks reached over the graph from the
+hybrid context's chunks, `hybrid-neighbors` (the non-graph control) adds the chunks next to them. Both keep the hybrid
+context as it is and add at most `expansion.max_units` chunks after it, with the trace in `steps["expansion"]`; the
+answer step is the same. `graph` reads the index folder graphrag_ko.graph_build wrote and is not ready while the graph
+is stale (graphrag_ko.graph_store.verify).
 
 What labkit receives per question (labkit.systems):
 - `context`: the top `retrieval.k` chunks, each {chunk_id, source, page, content, score} from the index folder:
@@ -62,6 +67,8 @@ from labkit.systems import register_system
 from . import promptfile
 from .embeddings import get_embedder
 from .fusion import rrf_pure
+from .graph_retrieve import GraphExpander, expand_neighbors, expansion_settings
+from .graph_store import verify as verify_graph
 from .index import SCOPE, check_scope, embedding_settings, index_folder, load, load_vectors, verify
 from .providers import get_provider, register_json_prompt
 from .qagen import UnusableReply, call
@@ -254,3 +261,61 @@ class HybridSystem:
 @register_system("hybrid")
 def make_hybrid(cfg: dict) -> HybridSystem:
     return HybridSystem(cfg)
+
+
+class _Expanding(HybridSystem):
+    def expand(self, context: list[dict], scope: str) -> tuple[list[dict], dict]:
+        raise NotImplementedError
+
+    def retrieve(self, question: str, scope: str, steps: dict | None = None) -> list[dict]:
+        context = super().retrieve(question, scope, steps)
+        added, trace = self.expand(context, scope)
+        if steps is not None:
+            steps["expansion"] = trace
+        return context + added
+
+
+class GraphSystem(_Expanding):
+    def __init__(self, cfg: dict):
+        super().__init__(cfg)
+        expansion_settings(cfg, "graph")  # refuse a bad section before the batch
+        self._expanders: dict[str, GraphExpander] = {}
+
+    def ready(self) -> tuple[bool, str]:
+        problems = verify_graph(index_folder(self.cfg, SCOPE), self.cfg)
+        if problems:
+            return False, "; ".join(problems)
+        ok, why = super().ready()
+        if ok:
+            self._expander(SCOPE)
+        return ok, why
+
+    def _expander(self, scope: str) -> GraphExpander:
+        chunks = self._scope(scope)[0]
+        with self._lock:
+            if scope not in self._expanders:
+                self._expanders[scope] = GraphExpander(self.cfg, index_folder(self.cfg, scope))
+                self._chunks_by_id = {c["chunk_id"]: c for c in chunks}
+            return self._expanders[scope]
+
+    def expand(self, context, scope):
+        return self._expander(scope).expand(context, self._chunks_by_id)
+
+
+class NeighborSystem(_Expanding):
+    def __init__(self, cfg: dict):
+        super().__init__(cfg)
+        expansion_settings(cfg, "neighbors")
+
+    def expand(self, context, scope):
+        return expand_neighbors(self.cfg, context, self._scope(scope)[0])
+
+
+@register_system("graph")
+def make_graph(cfg: dict) -> GraphSystem:
+    return GraphSystem(cfg)
+
+
+@register_system("hybrid-neighbors")
+def make_hybrid_neighbors(cfg: dict) -> NeighborSystem:
+    return NeighborSystem(cfg)

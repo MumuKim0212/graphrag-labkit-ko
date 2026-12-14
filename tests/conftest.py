@@ -25,8 +25,8 @@ behaviors:
   answer_with_citation: {group: answer, statuses: [answered]}
   abstain: {group: abstain, statuses: [abstained]}
 pythonpath: [src]
-modules: [graphrag_ko.system, graphrag_ko.judge]
-measures: [retrieval, citation, status]
+modules: [graphrag_ko.system, graphrag_ko.judge, graphrag_ko.measures]
+measures: [retrieval, citation, status, all_targets, expansion]
 index_keys: [corpus, chunking, retrieval.tokenizer, embedding]
 index_dir: out/index/{index_key}/{scope}
 main_branch: main
@@ -84,8 +84,8 @@ behaviors:
   answer_with_citation: {group: answer, statuses: [answered]}
   abstain: {group: abstain, statuses: [abstained]}
 pythonpath: [src]
-modules: [graphrag_ko.system, graphrag_ko.judge]
-measures: [retrieval, citation, status]
+modules: [graphrag_ko.system, graphrag_ko.judge, graphrag_ko.measures]
+measures: [retrieval, citation, status, all_targets, expansion]
 index_keys: [corpus, chunking, retrieval.tokenizer, embedding, graph]
 index_dir: out/index/{index_key}/{scope}
 main_branch: main
