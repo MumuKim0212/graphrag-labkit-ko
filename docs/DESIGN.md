@@ -115,6 +115,53 @@ labkit stays the only harness. No second evaluation template: two sources of num
 Depth: the research read abstracts and search summaries, not the papers. Before M3 and M4, read LightRAG,
 HippoRAG 2 and "When to use Graphs in RAG" (arXiv 2506.05690) in full and record what changes in this design.
 
+### 8.1 What the three papers change (read 2026-12-14)
+
+Read from the arXiv HTML: LightRAG 2410.05779v3 (its prompts are images, not read), HippoRAG 2 2502.14802v2 (in full),
+2506.05690v3 (sections 1-3 and appendices C-J in full; the results in section 4 only through a summary of the page,
+so numbers from it are marked as unchecked below).
+
+What they show:
+- LightRAG merges "identical entities" without saying how; entities are keyed by name alone. It is judged only by
+  pairwise LLM win rates on LLM-written questions with no gold answers, with the judge in the generator's model family.
+  It has no hybrid baseline and no retrieval measure. Its claims do not transfer to a reference-based evaluation.
+- HippoRAG 2 (recall@5, MuSiQue / 2Wiki / HotpotQA): linking the query to triples (embedded) beats linking query
+  entities to nodes by 12.5 points. Passage nodes in the PageRank add about 6 points, the LLM triple filter 0.7.
+  Settings:
+  - seeds: phrase nodes weighted by their triple scores; every passage weighted by its dense score × 0.05;
+  - PageRank damping 0.5;
+  - synonym edges where name embeddings have cosine above 0.8 (an edge, not a merge);
+  - it falls back to dense retrieval when no triple survives.
+
+  It beats a strong dense retriever clearly on multi-hop (2Wiki recall@5 90.4 vs 76.5), barely on simple QA. LightRAG,
+  GraphRAG and RAPTOR average below the dense retriever. Indexing used about 12M tokens for 11.7k passages.
+- 2506.05690: plain RAG wins fact retrieval and graphs win complex reasoning (unchecked numbers). Query context ranges
+  from about 1k tokens (RAG, HippoRAG 2) to 100k (LightRAG) and 330k (GraphRAG global), unchecked. Checked:
+  - indexing one 56k-token book took 90k-650k tokens;
+  - as the corpus grew from 56k to 1.1M tokens, RAG's complex-reasoning accuracy fell from 58.6 to 43.2 while
+    HippoRAG 2 stayed flat.
+
+  Graph quality is reported as node and edge counts, average degree and clustering.
+
+What changes here:
+1. `resolve` (M3) merges only on rules that are certain: defined short names, an alias file, normalized equal names.
+   Names that are only similar get a `similar_to` edge with the score (HippoRAG 2), never a merge. Their threshold
+   is a config key and they are audited like merges.
+2. `graph_retrieve` (M4) keeps its seeds from hybrid search (the chunks found give the seed entities through their
+   provenance; no model call). Linking the query to triples by embedding is a second seed mode, the one the
+   ablation favors; it embeds each edge once at build time (costed). With no seed the system returns the hybrid
+   result as is, and the trace says so.
+3. The PPR mode (card E) puts chunk nodes in the graph (an entity's provenance is its link to its chunks). It seeds
+   them with the hybrid score × `graph.ppr.passage_weight` (default 0.05) and uses `graph.ppr.damping` (default
+   0.5). Both are defaults to check on dev, not values carried over: they were tuned on English Wikipedia.
+4. Extraction budget: a pilot estimate of about 6-12 times the corpus tokens (2506.05690 Table 10) is the prior
+   until the pilot measures it. Measures add context tokens per question beside quality, and `graph_validate` adds
+   average degree.
+5. A gain measured on a small corpus may not hold on the full one (2506.05690 G.5): the trial's dev questions run
+   on the full corpus, and the pilot is only for extraction cost and precision.
+6. No change to the evaluation design: reference-based judging, retrieval measures and per-type reports are what
+   LightRAG's evaluation lacks.
+
 ## 9. Open
 
 - Whether the trial folder is published (`rag-labkit-ko` published only the numbers).

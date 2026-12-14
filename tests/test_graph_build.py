@@ -41,7 +41,7 @@ def test_the_graph_is_built_into_the_index_folder_with_its_record(built):
     record = json.loads((folder / "build.json").read_text(encoding="utf-8"))
     g = record["graph"]
     assert g["ontology"] == "ontology/v1.yaml" and g["ontology_version"] == "test-v1" and g["builder"] == "rules"
-    assert g["rules_version"] == graph_rules.RULES_VERSION and len(g["ontology_sha256"]) == 64
+    assert g["versions"]["rules"] == graph_rules.RULES_VERSION and len(g["ontology_sha256"]) == 64 and g["build_id"] == 0
     assert g["validation"]["ok"] and g["validation"]["provenance_coverage"] == 1.0
     assert g["validation"]["counts"]["undefined"] == 1 and g["nodes_by_class"]["Article"] == 15
     nodes, edges, aliases = graph_store.load(folder)

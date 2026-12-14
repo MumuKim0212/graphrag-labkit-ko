@@ -182,17 +182,10 @@ class _Builder:
         return list(units.values())
 
     def key(self, cls: str, match: re.Match, doc: Document, alias_map: dict[str, str]) -> str | None:
-        fields: dict[str, str] = {}
-        for group, value in match.groupdict().items():
-            if value is not None and group_field(group) not in fields:
-                value = _flat(value)
-                fields[group_field(group)] = alias_map.get(value, value)
-        fields.setdefault("doc", doc.key)
-        try:
-            return _flat(self.o.classes[cls].key.format(**fields))
-        except KeyError:
+        key = key_of(self.o, cls, match, doc.key, alias_map)
+        if key is None:
             self.stats["incomplete"] += 1
-            return None
+        return key
 
     def node(self, cls: str, key: str) -> str:
         nid = f"{cls}:{key}"
@@ -373,6 +366,27 @@ class _Builder:
             edges.append(e)
         aliases = sorted(self.aliases, key=lambda a: (a["source"], a["class"], a["short"]))
         return nodes, edges, aliases, dict(self.stats)
+
+
+def key_of(ontology: Ontology, cls: str, match: re.Match, doc_key: str, alias_map: dict[str, str]) -> str | None:
+    """The class's key template filled from a match (None: a field it needs did not take part)."""
+    fields: dict[str, str] = {}
+    for group, value in match.groupdict().items():
+        if value is not None and group_field(group) not in fields:
+            value = _flat(value)
+            fields[group_field(group)] = alias_map.get(value, value)
+    fields.setdefault("doc", doc_key)
+    try:
+        return _flat(ontology.classes[cls].key.format(**fields))
+    except KeyError:
+        return None
+
+
+def aliases(ontology: Ontology, pages: list[dict], chunks: list[dict]) -> tuple[dict, list[dict]]:
+    """({document file: {class: {short: full}}}, the alias records): the aliases pass alone, for other builders."""
+    builder = _Builder(ontology, pages, chunks)
+    maps = builder.alias_maps()
+    return maps, builder.aliases
 
 
 def build(ontology: Ontology, pages: list[dict], chunks: list[dict]) -> tuple[list[dict], list[dict], list[dict], dict]:

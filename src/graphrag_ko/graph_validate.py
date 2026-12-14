@@ -8,6 +8,10 @@ Errors (exit code 1; graphrag_ko.graph_build refuses to write a graph that has a
 - `no_provenance`: a node or edge without source units; `unknown_units`: a provenance chunk the index does not hold;
 - `dangling`: an edge whose source or target node does not exist; `duplicate_ids`: two nodes with one id.
 
+`similar_to` (graphrag_ko.resolve) is a built-in relation, valid between two nodes of one class. With `open=True`
+(extraction without a schema, `graph.extract.schema: open`) node classes and relations are not checked against the
+ontology: there is none to check them against.
+
 Warnings (reported, not refused):
 - `undefined`: nodes of a span class or the document class that were mentioned but never found as a span (a law
   outside the corpus, a reference the patterns misread);
@@ -37,13 +41,14 @@ ERRORS = ("unknown_class", "unknown_relation", "domain_range", "no_provenance", 
           "duplicate_ids")
 WARNINGS = ("undefined", "duplicate_candidates", "orphans", "cardinality")
 _NOT_WORD = re.compile(r"[\W_]+")
+SIMILAR = "similar_to"
 
 
 def normalized(name: str) -> str:
     return _NOT_WORD.sub("", unicodedata.normalize("NFC", name)).lower()
 
 
-def validate(ontology: Ontology, nodes: list[dict], edges: list[dict], chunk_ids: set[str]) -> dict:
+def validate(ontology: Ontology, nodes: list[dict], edges: list[dict], chunk_ids: set[str], open: bool = False) -> dict:
     found = defaultdict(list)
     ids = Counter(n["id"] for n in nodes)
     found["duplicate_ids"] = sorted(i for i, k in ids.items() if k > 1)
@@ -51,7 +56,7 @@ def validate(ontology: Ontology, nodes: list[dict], edges: list[dict], chunk_ids
     relations = {r.name: r for r in ontology.relations}
     span_classes = {c for c, oc in ontology.classes.items() if oc.is_span} | {ontology.document_class}
     for n in nodes:
-        if n["class"] not in ontology.classes:
+        if n["class"] not in ontology.classes and not open:
             found["unknown_class"].append(n["id"])
         if not n.get("provenance"):
             found["no_provenance"].append(n["id"])
@@ -69,7 +74,13 @@ def validate(ontology: Ontology, nodes: list[dict], edges: list[dict], chunk_ids
             found["dangling"].append(label)
             bad_edges.add(i)
         r = relations.get(e["relation"])
-        if r is None:
+        if e["relation"] == SIMILAR:
+            if not missing and by_id[e["source"]]["class"] != by_id[e["target"]]["class"]:
+                found["domain_range"].append(f"{label} (similar_to joins two nodes of one class)")
+                bad_edges.add(i)
+        elif open:
+            pass
+        elif r is None:
             found["unknown_relation"].append(label)
             bad_edges.add(i)
         elif not missing and (by_id[e["source"]]["class"] != r.domain or by_id[e["target"]]["class"] != r.range):
@@ -97,6 +108,7 @@ def validate(ontology: Ontology, nodes: list[dict], edges: list[dict], chunk_ids
         "nodes_by_class": dict(sorted(Counter(n["class"] for n in nodes).items())),
         "edges_by_relation": dict(sorted(Counter(e["relation"] for e in edges).items())),
         "schema_conformance": round(1 - len(bad_edges) / len(edges), 6) if edges else None,
+        "average_degree": round(2 * len(edges) / len(nodes), 4) if nodes else None,
         "provenance_coverage": round(with_provenance / (len(nodes) + len(edges)), 6) if nodes or edges else None,
         "counts": {k: len(found[k]) for k in ERRORS + WARNINGS},
         "errors": {k: found[k][:EXAMPLES] for k in ERRORS if found[k]},

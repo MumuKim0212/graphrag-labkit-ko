@@ -125,6 +125,7 @@ models:
   fake-answer: {input: 0.0, output: 0.0}
   fake-judge: {input: 0.0, output: 0.0}
   fake-embedding: {input: 0.0}
+  fake-extract: {input: 0.0, output: 0.0}
 """
 
 

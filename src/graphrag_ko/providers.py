@@ -64,7 +64,9 @@ _FILTER_SYSTEMS = {m["content"] for kind in PROMPTS["filter"].values() for msgs 
 def fake_json(schema: dict, user: str) -> object:
     """A deterministic value of `schema` (object, boolean, integer, string, array) for the fake provider: booleans
     true, integers the schema's `maximum` (else `minimum`, else 1), strings the user text's first 60 characters, arrays
-    one item. So the answer step gets {"answerable": true, "answer": ..., "sources": [1]} and the judge full marks."""
+    one item, an `enum` its first value. So the answer step gets {"answerable": true, "answer": ..., "sources": [1]} and the judge full marks."""
+    if schema.get("enum"):
+        return schema["enum"][0]
     kind = schema.get("type")
     if kind == "object":
         return {name: fake_json(sub, user) for name, sub in schema.get("properties", {}).items()}

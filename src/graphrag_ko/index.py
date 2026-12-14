@@ -189,6 +189,19 @@ def verify(folder: Path, cfg: dict, root: Path | None = None) -> list[str]:
     return problems
 
 
+def kept_pages(cfg: dict, root: Path | None = None) -> tuple[list[dict], list[dict]]:
+    """(the pages the index is built from, the pages `corpus.exclude` left out with their rules)."""
+    pages = read_pages((root or project_root()) / cfg["corpus"]["pages"])
+    rules = _exclude_rules(cfg)
+    if not rules:
+        return pages, []
+    kept, excluded = [], []
+    for page in pages:
+        why = pagefilter.reasons(page["text"], rules)
+        (excluded.append({"file": page["file"], "page": page["page"], "rules": why}) if why else kept.append(page))
+    return kept, excluded
+
+
 def build(cfg: dict, scope: str = SCOPE, root: Path | None = None, extend=None) -> Path:
     check_scope(scope)
     root = root or project_root()
@@ -196,15 +209,8 @@ def build(cfg: dict, scope: str = SCOPE, root: Path | None = None, extend=None) 
     if (folder / "build.json").exists():
         raise FileExistsError(f"{folder} is already built; an index folder is written once")
     record = expected_record(cfg, root)
-    pages = read_pages(root / cfg["corpus"]["pages"])
+    pages, excluded = kept_pages(cfg, root)
     rules = _exclude_rules(cfg)
-    excluded = []
-    if rules:
-        kept = []
-        for page in pages:
-            why = pagefilter.reasons(page["text"], rules)
-            (excluded.append({"file": page["file"], "page": page["page"], "rules": why}) if why else kept.append(page))
-        pages = kept
     chunks, stats = chunk_stats(pages, cfg["chunking"]["max_chars"])
     if rules:
         stats = {**stats, "excluded_pages": excluded, "n_excluded_pages": len(excluded)}
