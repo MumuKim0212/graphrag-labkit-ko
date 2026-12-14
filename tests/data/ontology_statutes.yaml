@@ -1,0 +1,52 @@
+# Test ontology for the synthetic statute corpus (tests/statutes.py); graphrag_ko.ontology describes the format.
+# Written from the corpus text only. Not a project's ontology: a task writes its own in ontology/ (docs/ONTOLOGY.md).
+version: test-v1
+description: ordinances of a fictional city, their articles, cross-references between articles, and defined terms
+out_of_scope:
+  - paragraphs and items inside an article (제3조제2항 is a reference to 제3조)
+  - amendment history (dates such as <2026. 1. 1.>)
+  - 'who does what (가람시장, 과태료 amounts): no actor or obligation classes'
+document_class: Ordinance
+
+classes:
+  - name: Ordinance
+    description: an ordinance or a law, named in 「」 or by a short name the text defines
+    patterns:
+      - '「(?P<name>[^」]+)」'
+      - '(?P<name>{{alias:Ordinance}})'
+  - name: Article
+    description: an article (조), headed by its number and a title in parentheses, or marked 삭제
+    sections:
+      - '^제(?P<num>\d+조(?:의\d+)?)(?:\(|\s+삭제)'
+    patterns:
+      - '「(?P<doc__1>[^」]+)」\s*(?:\([^)]*\)\s*)?제(?P<num__1>\d+조(?:의\d+)?)'
+      - '(?P<doc__2>{{alias:Ordinance}})\s*제(?P<num__2>\d+조(?:의\d+)?)'
+      - '제(?P<num__3>\d+조(?:의\d+)?)'
+    key: '{doc} 제{num}'
+  - name: Term
+    description: a term an article defines ("…"이란 … 말한다)
+    patterns:
+      - '"(?P<name>[^"]+)"(?:이)?란'
+    gazetteer: true
+
+relations:
+  - {name: contains, domain: Ordinance, range: Article, rule: contains, description: the ordinance holds the article}
+  - {name: refers_to, domain: Article, range: Article, description: the article cites another article}
+  - name: overrides
+    domain: Article
+    range: Article
+    description: the article applies notwithstanding another article (…에도 불구하고)
+    patterns:
+      - '(?P<target>(?:「[^」]+」\s*|{{alias:Ordinance}}\s*)?제\d+조(?:의\d+)?)에도\s*불구하고'
+  - {name: cites, domain: Article, range: Ordinance, description: the article names an ordinance or a law}
+  - name: defines
+    domain: Article
+    range: Term
+    description: the article defines the term
+    patterns:
+      - '(?P<target>"[^"]+"(?:이)?란)'
+  - {name: uses_term, domain: Article, range: Term, description: the article uses a defined term}
+
+aliases:
+  - class: Ordinance
+    pattern: '「(?P<full>[^」]+)」\s*\(이하\s*"(?P<short>[^"]+)"(?:이)?라\s*한다\)'

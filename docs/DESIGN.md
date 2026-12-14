@@ -35,7 +35,8 @@ the prompts, the alias dictionary, the config. A new domain changes those files 
 | `graph_rules` | rule-based graph from the ontology's patterns (no LLM) | new |
 | `graph_extract` | LLM extraction constrained by the ontology; cache; costed calls | new |
 | `resolve` | entity resolution: alias rules first, merge log | new |
-| `graph_build` (CLI) | corpus + ontology + config → graph files and `build.json` | new |
+| `graph_store` | graph files in the index folder, the build record, `verify` against config and ontology | new (M2) |
+| `graph_build` (CLI) | corpus + ontology + config → index, graph files and `build.json`, in one keyed folder | new |
 | `graph_validate` (CLI) | schema violations, nodes without provenance, duplicate candidates | new |
 | `graph_inspect` (CLI) | neighborhood of a unit or entity, export as Mermaid | new |
 | `graph_retrieve` | seeds from hybrid search, bounded expansion, units with provenance, trace | new |
@@ -54,11 +55,18 @@ Copied code is recorded in the README with its origin (MIT); code taken from Aut
 ## 4. File formats (first version)
 
 - Corpus: `corpus/pages.jsonl`, one `{"file", "page", "text"}` per line (labkit's format). A loader per source writes it.
-- Ontology: `ontology/<version>.yaml`
-  - `classes: [{name, description, patterns: [regex]}]`
-  - `relations: [{name, domain, range, description, patterns: [regex]}]`
-  - `aliases:` how a short name is defined in the text (patterns)
-- Graph: `out/index/<key>/<scope>/graph/nodes.jsonl`, `edges.jsonl`; every record has `provenance: [{chunk_id, source, page}]`.
+- Ontology: `ontology/<version>.yaml`; the full format is the docstring of `src/graphrag_ko/ontology.py`, an example
+  `tests/data/ontology_statutes.yaml`.
+  - `version`, `description`, `out_of_scope: [text]`, `document_class` (each source file is a node of it)
+  - `classes: [{name, description, patterns: [regex], sections: [regex], key, gazetteer}]`: `patterns` find mentions,
+    `sections` find headers that open a span (an article); `key` names the node from the regex groups (`{doc} 제{num}`)
+  - `relations: [{name, domain, range, description, rule, patterns: [regex with group target], max_targets}]`, `rule`
+    one of `contains` (span inside span), `mention` (a mention inside a span), `pattern`
+  - `aliases: [{class, pattern with groups full, short}]`: how a short name is defined in the text; `{{alias:Class}}`
+    in a pattern stands for the short names defined in the same document
+- Graph: `out/index/<key>/<scope>/graph/nodes.jsonl`, `edges.jsonl`, `aliases.jsonl`; every node and edge has
+  `provenance: [{chunk_id, source, page}]`. The index (chunks, vectors) and the graph share one folder, keyed by
+  `index_keys` including `graph`; `build.json` holds the graph's record under `graph`.
 
 ## 5. Build order
 

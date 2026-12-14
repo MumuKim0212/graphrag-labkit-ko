@@ -30,6 +30,11 @@ by the adapter for about 15 s, and around that by the build up to EMBED_ATTEMPTS
 about a minute does not stop a build of a thousand calls. Any other error (a bad request, a refused key, a reply that
 fails its checks after it was billed) is not retried; a call that still fails stops the build before anything is
 written.
+
+Added in graphrag_ko: `build(..., extend=f)` lets the graph builder (graphrag_ko.graph_build) write its files into the
+same folder before build.json: `f(folder, pages, chunks)` gets the kept pages and the chunks and returns
+{"record": {...}, "calls": [...]}, merged into build.json. A config with a `graph` section is built by
+`python -m graphrag_ko.graph_build`, and this command refuses it, so a graph folder never lacks its graph.
 """
 
 import argparse
@@ -184,7 +189,7 @@ def verify(folder: Path, cfg: dict, root: Path | None = None) -> list[str]:
     return problems
 
 
-def build(cfg: dict, scope: str = SCOPE, root: Path | None = None) -> Path:
+def build(cfg: dict, scope: str = SCOPE, root: Path | None = None, extend=None) -> Path:
     check_scope(scope)
     root = root or project_root()
     folder = index_folder(cfg, scope, root)
@@ -212,7 +217,10 @@ def build(cfg: dict, scope: str = SCOPE, root: Path | None = None) -> Path:
     (folder / "tokens.json").write_text(json.dumps(tokens, ensure_ascii=False), encoding="utf-8")
     if vectors is not None:
         np.save(folder / "vectors.npy", vectors, allow_pickle=False)
-    (folder / "build.json").write_text(json.dumps({"calls": calls, **record, **stats}, ensure_ascii=False, indent=1),
+    extra = extend(folder, pages, chunks) if extend else {}
+    calls = calls + list(extra.get("calls", []))
+    (folder / "build.json").write_text(json.dumps({"calls": calls, **record, **stats, **extra.get("record", {})},
+                                                  ensure_ascii=False, indent=1),
                                        encoding="utf-8")  # last: its presence means the folder is complete
     return folder
 
@@ -238,6 +246,10 @@ def main(argv: list[str]) -> int:
     parser.add_argument("--config", required=True)
     args = parser.parse_args(argv)
     cfg = load_config(args.config)
+    if cfg.get("graph"):
+        print(f"{args.config} has a `graph` section: build it with python -m graphrag_ko.graph_build --config "
+              f"{args.config}", file=sys.stderr)
+        return 2
     folder = build(cfg)
     record = json.loads((folder / "build.json").read_text(encoding="utf-8"))
     print(f"built {folder}: {record['chunks']} chunks, {record['oversize_sentences']} sentences longer than "
