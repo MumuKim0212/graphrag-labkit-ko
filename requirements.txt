@@ -1,0 +1,21 @@
+# Pin the versions the whole team uses; results depend on them. labkit records the versions of the
+# packages listed here in every run (labkit.repro). Change them only together with the team, and note the
+# change in report/PROCESS.md.
+#
+# labkit is installed from its public GitHub repository (it is not on PyPI); the tag is the labkit release.
+# [env] adds python-dotenv, which reads this project's .env.
+rag-labkit[env] @ git+https://github.com/MumuKim0212/rag-labkit.git@v0.1.10
+
+# This project's own code (src/graphrag_ko). The first five are rag-labkit-ko's pins (its requirements.txt, commit
+# 49240fd), kept the same so the copied modules behave as they did there. kiwipiepy-model is listed by itself: a new
+# model release can split words differently with the same kiwipiepy, and the index's build.json checks both.
+kiwipiepy==0.25.1
+kiwipiepy-model==0.25.0
+pymupdf==2.2
+rank-bm25==0.2.2
+google-genai==3.6.1          # graphrag_ko/providers.py and embeddings.py `gemini` (answers, judge, drafts, embeddings, extraction)
+numpy==2.5.5                 # dense vectors (index, system)
+networkx==3.7                # the graph (M2 on)
+
+# Tests only (no network): python -m pytest
+pytest==9.2.0

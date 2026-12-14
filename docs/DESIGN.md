@@ -1,0 +1,112 @@
+# Design: a GraphRAG + ontology reference system and project template
+
+Set 2026-12-14 from the owner's goal: a template tool like `rag-labkit-ko`, for GraphRAG with an ontology on Korean
+documents. Read this when developing the template's own code. A project made from the template follows `CLAUDE.md`,
+`docs/WORKFLOW.md` and `docs/ONTOLOGY.md`.
+
+## 1. What is delivered
+
+1. A working reference system built to labkit's contract (`labkit.systems`): graph construction from an ontology,
+   graph retrieval, a hybrid baseline, the answer step, a judge.
+2. A project template: blank `report/`, `experiments/`, `golden/`, `results/`, placeholder configs; a task fills them.
+3. Tests that need no network: a synthetic Korean corpus with cross-references, fake models.
+4. A README with the numbers of one trial run (Korean statutes, run in the separate folder `../graphrag-ontology-test`; this
+   template holds no trial data, plan or results).
+
+Not in scope: a general pipeline framework, an ontology editor UI, a Neo4j or RDF server, several model providers.
+
+## 2. Principle
+
+Domain knowledge lives in files, not in code: the ontology (classes, relations, and the patterns that recognize them),
+the prompts, the alias dictionary, the config. A new domain changes those files and the corpus loader, not the graph code.
+
+## 3. Modules (`src/graphrag_ko/`)
+
+| Module | Role | Source |
+|---|---|---|
+| `providers`, `promptfile` | Gemini adapters, fake provider, retries | copied from `labkit_ko` |
+| `qagen` (+ `autorag_prompts.json`), `drafting`, `qafilter` | golden-set drafts; `providers`, `judge` and `system` import `qagen` | copied from `labkit_ko` (AutoRAG license) |
+| `pagefilter` | leaves out non-content pages; `index` imports it | copied from `labkit_ko` |
+| `pdfparse`, `glyphmaps` | PDF to `pages.jsonl` | copied from `labkit_ko` |
+| `embeddings`, `tokenizers`, `fusion`, `chunking`, `index` | hybrid retrieval and a keyed index folder | copied from `labkit_ko`, adapted |
+| `judge` | grades 0..max_score | copied from `labkit_ko` |
+| `system` | registered systems: `hybrid` (baseline), `hybrid-neighbors` (non-graph control), `graph`, `closed_book` (no retrieval), `decompose` (question decomposition / iterative retrieval, the step-7 competitor) | new, on `labkit_ko.system` |
+| `ontology` | load and check an ontology file | new |
+| `graph_rules` | rule-based graph from the ontology's patterns (no LLM) | new |
+| `graph_extract` | LLM extraction constrained by the ontology; cache; costed calls | new |
+| `resolve` | entity resolution: alias rules first, merge log | new |
+| `graph_build` (CLI) | corpus + ontology + config → graph files and `build.json` | new |
+| `graph_validate` (CLI) | schema violations, nodes without provenance, duplicate candidates | new |
+| `graph_inspect` (CLI) | neighborhood of a unit or entity, export as Mermaid | new |
+| `graph_retrieve` | seeds from hybrid search, bounded expansion, units with provenance, trace | new |
+| `measures` | all-targets recall, citation recall over all targets, expansion noise, graph trace measures | new |
+| `graph_audit` (CLI) | draw a seeded sample, score triple precision and merge accuracy against hand labels | new |
+| `eval_by_type` (CLI) | paired difference with a 95% interval per question type (`set`) | new, on `labkit_ko.pairs` |
+| `ontology_induce` (CLI) | an LLM proposes an ontology from a corpus sample; a person reviews it into a new version (card D) | new |
+| PPR mode of `graph_retrieve` | personalized PageRank ranking, selected by config (card E) | new |
+
+Community summaries (card F in `docs/ONTOLOGY.md`) are not built: they serve corpus-wide summary questions, and a
+task without such questions cannot show their value.
+
+Commands follow `rag-labkit-ko`: `python -m graphrag_ko.graph_build --config …`, `.graph_validate`, `.graph_inspect`.
+Copied code is recorded in the README with its origin (MIT); code taken from AutoRAG keeps `third_party/` and its license.
+
+## 4. File formats (first version)
+
+- Corpus: `corpus/pages.jsonl`, one `{"file", "page", "text"}` per line (labkit's format). A loader per source writes it.
+- Ontology: `ontology/<version>.yaml`
+  - `classes: [{name, description, patterns: [regex]}]`
+  - `relations: [{name, domain, range, description, patterns: [regex]}]`
+  - `aliases:` how a short name is defined in the text (patterns)
+- Graph: `out/index/<key>/<scope>/graph/nodes.jsonl`, `edges.jsonl`; every record has `provenance: [{chunk_id, source, page}]`.
+
+## 5. Build order
+
+Each stage ends with tests on the synthetic corpus passing, with no network.
+
+| Stage | Content | Done when |
+|---|---|---|
+| M1 | copy the baseline modules; `hybrid` system; synthetic corpus and fake provider | `pytest` passes; `labkit run --limit 1` works on the synthetic corpus |
+| M2 | `ontology`, `graph_rules`, `graph_build`, `graph_validate`, `graph_inspect` | a graph is built and validated with no LLM |
+| M3 | `graph_extract` with cache and cost records, `resolve` | build works with the fake provider; schema violations are rejected and counted |
+| M4 | `graph_retrieve`, `graph` system, `hybrid-neighbors`, `measures` | retrieval-only runs compare the three systems |
+| M5 | blank templates, example configs and ontology, README | a fresh copy runs the quick start |
+| M6 | trial run in `../graphrag-ontology-test`, real models, the eight steps | numbers in the README |
+
+`labkit_ko` behavior is the reference for M1: same result contract, same stable chunk IDs, stale index refused.
+
+## 6. Schedule (proposed, deadline 2026-12-30)
+
+M1-M2 by 12/18, M3-M4 by 12/22, M5 by 12/23, M6 12/23-29, final report 12/30. The trial needs the owner's review of
+the golden set and step approvals. If time runs short, drop `ontology_induce` and PPR (cards D, E) and card F before
+anything else; tests are not cut.
+
+## 7. Evaluation
+
+labkit stays the only harness. No second evaluation template: two sources of numbers would not be comparable.
+
+| Need | labkit | The template adds |
+|---|---|---|
+| run, grade, cost, latency, frozen inputs, one test run | yes | - |
+| retrieval and citation measures | yes; `page_hit` is true when any one target is present | `measures` (registered with `register_measure`) |
+| results per question type | `by_set` means, if the golden `set` field holds the type | `eval_by_type` for paired intervals |
+| graph quality (triples, merges) | no | `graph_audit` |
+| build noise (same config, different graph) | no; a rebuild under one index key is reused | a `graph.build_id` config key, in `index_keys` and in the extraction cache key; the rebuild is a card |
+| a control without retrieval | a changed config needs a card | `closed_book`, run as an answer-step card |
+
+## 8. What the research asks of the design (`notes/01-research-graphrag-ontology.md`)
+
+- Entity resolution is the most reported failure; MS GraphRAG and LightRAG match names as strings. It is its own stage,
+  rules first, every merge logged and audited.
+- Indexing cost is the common objection: cache, pilot before a full build, cost per build recorded.
+- An LLM judge can overstate GraphRAG: reference-based and retrieval measures are reported beside the judge.
+- Gains are expected on multi-hop questions, unclear on simple facts and summaries: report per type.
+- Iterative retrieval and decomposition are the strongest alternative: `decompose`.
+- labkit needs a whole-number `page`: a loader that meets ids like `227조의2` assigns sequence numbers and keeps a map.
+
+Depth: the research read abstracts and search summaries, not the papers. Before M3 and M4, read LightRAG,
+HippoRAG 2 and "When to use Graphs in RAG" (arXiv 2506.05690) in full and record what changes in this design.
+
+## 9. Open
+
+- Whether the trial folder is published (`rag-labkit-ko` published only the numbers).

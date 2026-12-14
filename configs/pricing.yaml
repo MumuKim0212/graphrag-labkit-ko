@@ -1,0 +1,21 @@
+# Single source of model prices for cost calculation (labkit.cost). USD per 1M tokens.
+# Output prices include thinking tokens. Note where and when you checked the prices.
+# When a price changes, do not edit old entries in place: add a new entry (or a dated note),
+# so earlier runs keep the cost they had when they ran. labkit reads only `input` and `output`.
+
+currency: USD
+unit: per_1m_tokens
+checked: 2026-12-14             # source: https://aistudio.google.com/docs/pricing (Standard, paid tier; ai.google.dev/gemini-api/docs/pricing redirects there)
+
+models:
+  example-answer-model: {input: 0.00, output: 0.00}
+  example-judge-model:  {input: 0.00, output: 0.00}
+  example-embedding:    {input: 0.00}
+  # gemini-3.5-flash-lite: $0.30 in / $2.50 out. Read from a summary of the page, not verbatim; matches the sibling project's
+  # pricing.yaml (checked 2026-12-01). Batch API (50% off, $0.15 / $1.25) would need its own entry, e.g. gemini-3.5-flash-lite@batch.
+  gemini-3.5-flash-lite: {input: 0.30, output: 2.50}
+  # gemini-3.6-flash: $0.75 in / $3.75 out through 2026-12-31 (verbatim on the page); $1.50 / $7.50 from 2027-01-01.
+  # Add a new dated entry when a run happens at the 2027 price.
+  gemini-3.6-flash: {input: 0.75, output: 3.75}
+  # gemini-embedding-2: text $0.20 per 1M input tokens (summary of the page, not verbatim).
+  gemini-embedding-2: {input: 0.20}
