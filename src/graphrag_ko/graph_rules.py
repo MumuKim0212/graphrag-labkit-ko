@@ -389,6 +389,22 @@ def aliases(ontology: Ontology, pages: list[dict], chunks: list[dict]) -> tuple[
     return maps, builder.aliases
 
 
+def unit_labels(ontology: Ontology, pages: list[dict], chunks: list[dict]) -> dict[str, str]:
+    """{chunk_id: the spans the chunk lies in} (`형법 제229조`; several are joined with `, ` in text order), or the
+    document's key where no span covers it: what a reader of the chunk alone cannot see."""
+    builder = _Builder(ontology, pages, chunks)
+    maps = builder.alias_maps()
+    labels: dict[str, list[str]] = defaultdict(list)
+    for doc in builder.docs:
+        shorts = {c: list(per) for c, per in maps[doc.file].items()}
+        flat_aliases = {s: f for per in maps[doc.file].values() for s, f in per.items()}
+        for s in builder.spans(doc, shorts, flat_aliases)[1:]:  # [0] is the document
+            for u in builder.span_units(doc, s.start, s.end):
+                if s.key not in labels[u["chunk_id"]]:
+                    labels[u["chunk_id"]].append(s.key)
+    return {c["chunk_id"]: ", ".join(labels[c["chunk_id"]]) or document_key(c["source"]) for c in chunks}
+
+
 def build(ontology: Ontology, pages: list[dict], chunks: list[dict]) -> tuple[list[dict], list[dict], list[dict], dict]:
     """(nodes, edges, aliases, stats) for these pages and their chunks."""
     return _Builder(ontology, pages, chunks).build()

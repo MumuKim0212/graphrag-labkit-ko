@@ -15,7 +15,7 @@ from cards import write_card
 from labkit.config import load_config
 from labkit.contract import check_result, plain
 from graphrag_ko import graph_build, graph_store, index, measures
-from graphrag_ko.graph_retrieve import expansion_settings
+from graphrag_ko.graph_retrieve import GraphExpander, expansion_settings
 from graphrag_ko.system import GraphSystem, HybridSystem, NeighborSystem
 import statutes
 
@@ -41,6 +41,7 @@ def test_expansion_settings_are_checked():
                                      ({"max_units": 2, "hops": 1}, "neighbors", "unknown keys"),
                                      ({"max_units": 2, "direction": "in"}, "graph", "direction"),
                                      ({"max_units": -1}, "graph", "max_units"),
+                                     ({"max_units": 2, "seed_rest": "no"}, "graph", "seed_rest"),
                                      ({"max_units": 2, "relations": "refers_to"}, "graph", "list of names")):
         with pytest.raises(ValueError, match=message):
             expansion_settings({**base, "expansion": section}, method)
@@ -99,6 +100,47 @@ def test_direction_both_reaches_articles_that_refer_back(graph_cfg):
         (f"Article:{statutes.PARKING} 제5조", "in")}
     with pytest.raises(ValueError, match="not relations"):
         GraphSystem({**graph_cfg, "expansion": {"max_units": 1, "relations": ["amends"]}}).ready()
+
+
+def test_nodes_outside_the_corpus_are_neither_seeds_nor_reached(graph_cfg):
+    """Two articles that only cite the same article of a law outside the corpus are not joined through it."""
+    folder = index.index_folder(graph_cfg)
+    chunks = {c["chunk_id"]: c for c in index.read_pages(folder / "chunks.jsonl")}
+    nodes, edges, aliases = graph_store.load(folder)
+    a, b = (next(c for c in chunks if c.startswith(f"{f}#p1#")) for f in (statutes.PARKING, statutes.FEES))
+    unit = lambda c: {"chunk_id": c, "source": chunks[c]["source"], "page": chunks[c]["page"]}
+    outside = {"id": "Article:지방자치법 제22조", "class": "Article", "name": "지방자치법 제22조", "defined": False,
+               "provenance": [unit(a), unit(b)]}
+    citing = [(f"Article:{statutes.PARKING} 제1조", a), (f"Article:{statutes.FEES} 제1조", b)]
+    extra = [{"source": s, "target": outside["id"], "relation": "refers_to", "provenance": [unit(c)], "evidence": ["x"]}
+             for s, c in citing]
+    for defined in (False, True):  # the same node as part of the corpus does join them: the test sees the difference
+        graph_store.write(folder, [*nodes, {**outside, "defined": defined}], [*edges, *extra], aliases)
+        for rank in ("bfs", "ppr"):
+            limits = {"max_units": 50, "rank": rank, "direction": "both", "relations": ["refers_to"]}
+            got, trace = GraphExpander({**graph_cfg, "expansion": limits}, folder).expand([chunks[a]], chunks)
+            assert any(s["node"] == outside["id"] for s in trace["seeds"]) is defined
+            assert (b in {u["chunk_id"] for u in got}) is defined
+
+
+@pytest.mark.parametrize("rank", ["bfs", "ppr"])
+def test_seed_rest_false_leaves_every_slot_to_reached_nodes(graph_cfg, rank):
+    chunks = {c["chunk_id"]: c for c in index.read_pages(index.index_folder(graph_cfg) / "chunks.jsonl")}
+    nodes, edges, _ = graph_store.load(index.index_folder(graph_cfg))
+    units = {n["id"]: {u["chunk_id"] for u in n["provenance"]} for n in nodes}
+    # a seed article of several chunks that also cites an article elsewhere
+    edge = next(e for e in edges if e["relation"] == "refers_to" and len(units[e["source"]]) > 1
+                and units[e["target"]] - units[e["source"]])
+    first = [chunks[min(units[edge["source"]])]]
+    added = {}
+    for rest in (True, False):
+        limits = {"max_units": 50, "rank": rank, "seed_rest": rest, "direction": "both", "fan_out": 50}
+        got, trace = GraphExpander({**graph_cfg, "expansion": limits}, index.index_folder(graph_cfg)).expand(first, chunks)
+        seeds = {s["node"] for s in trace["seeds"]}
+        added[rest] = {u["chunk_id"] for u in got}
+        own = set().union(*(units[s] for s in seeds)) - {first[0]["chunk_id"]}
+        assert own
+    assert own <= added[True] and not own & added[False] and added[False]
 
 
 def test_graph_system_is_not_ready_without_a_current_graph(statute_project, graph_cfg):

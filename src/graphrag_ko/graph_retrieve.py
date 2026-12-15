@@ -15,6 +15,9 @@ the graph):
       hops: 1              # edges followed from a seed (default 1)
       fan_out: 5           # edges followed from one node per hop (default 5)
       units_per_node: 1    # chunks taken from one reached node's provenance (default 1, in chunk order)
+      seed_rest: true      # add the seeds' own other chunks (default true: hop 0 below). false: they are never added, so
+                           # every slot goes to a node an edge reaches; where seeds are long (articles of many chunks)
+                           # and max_units is small, hop 0 otherwise takes the slots before any edge is followed
       direction: out       # out: follow edges from source to target; both: also backwards
       relations: [...]     # relations followed (default: every ontology relation except `contains` rules)
       exclude_classes: [...]  # classes never seeded or reached (default: the document class, whose provenance is
@@ -27,6 +30,10 @@ the graph):
       # hybrid-neighbors only:
       window: 1            # chunks before and after a seed chunk in its file (default 1)
 
+Nodes marked `"defined": false` (graphrag_ko.graph_rules: an article or a law that is cited but not in the corpus) take
+no part in an expansion, as seed, as reached node or in PPR. They have no text of their own: their provenance is every
+chunk that cites them, so they would join articles only because both cite the same outside law.
+
 Graph expansion:
 1. Seeds (`seed: units`, the default; no model call): nodes (not of an excluded class) whose provenance holds one of
    the seed chunks, in seed-chunk order. `seed: triples` (HippoRAG 2's query-to-triple linking, docs/DESIGN.md
@@ -34,7 +41,8 @@ Graph expansion:
    node `retrieve.link.embed`, besides hybrid search's own), scored against graph/triple_vectors.npy, and the ends of
    the best `seed_triples` triples (not of an excluded class) are the seeds, best triple first; the trace lists each
    seed's triple and score.
-2. Hop 0: the seeds' other provenance chunks (an article that runs onto the next page is completed first).
+2. Hop 0: the seeds' other provenance chunks (an article that runs onto the next page is completed first), unless
+   `seed_rest: false`.
 3. Hops 1..`hops`: from each node of the frontier, its edges of the listed relations, ordered by the relations' order
    in the list and then by the other end's id, at most `fan_out` new nodes per node. similar_to edges are followed
    only when listed.
@@ -47,7 +55,7 @@ chunks of its provenance; every edge is walked both ways (weight 1; a listed `si
 The reset puts weight on the seed entities (each the normalized hybrid score of its best seed chunk) and on the seed
 chunks themselves (normalized score × `passage_weight`). Power iteration (numpy, at most 100 rounds, tolerance 1e-10)
 gives each chunk a score; the chunks not in the context are added best first, ties in corpus order, until
-`max_units`, with `via: ppr` and `ppr` (the score). `hops`, `fan_out`, `units_per_node` and `direction` do not apply
+`max_units`, with `via: ppr` and `ppr` (the score); with `seed_rest: false` the seed entities' chunks are skipped. `hops`, `fan_out`, `units_per_node` and `direction` do not apply
 are ignored with `ppr` (and
 `damping`, `passage_weight` with `bfs`, `seed_triples` with `seed: units`): a variant on an adopted card inherits its
 keys and cannot remove them. Ignored keys are listed in the trace's `limits.ignored`. HippoRAG 2 tuned damping and passage_weight on English Wikipedia: check them on dev.
@@ -71,7 +79,7 @@ from . import graph_store
 from .ontology import load
 
 GRAPH_KEYS = {"seed_units", "max_units", "hops", "fan_out", "units_per_node", "direction", "relations", "exclude_classes",
-              "rank", "damping", "passage_weight", "seed", "seed_triples"}
+              "rank", "damping", "passage_weight", "seed", "seed_triples", "seed_rest"}
 SEEDS = ("units", "triples")
 BFS_ONLY = {"hops", "fan_out", "units_per_node", "direction"}
 PPR_ONLY = {"damping", "passage_weight"}
@@ -108,6 +116,9 @@ def expansion_settings(cfg: dict, method: str) -> dict:
         raise ValueError(f"expansion.seed must be one of {SEEDS}, got {out['seed']!r}")
     if out["seed"] == "triples":
         out["seed_triples"] = _whole(raw.get("seed_triples", 5), "seed_triples", 1)
+    out["seed_rest"] = raw.get("seed_rest", True)
+    if not isinstance(out["seed_rest"], bool):
+        raise ValueError(f"expansion.seed_rest must be true or false, got {out['seed_rest']!r}")
     out["rank"] = raw.get("rank", "bfs")
     if out["rank"] not in RANKS:
         raise ValueError(f"expansion.rank must be one of {RANKS}, got {out['rank']!r}")
@@ -161,7 +172,7 @@ class GraphExpander:
             raise ValueError(f"expansion.relations: {unknown} are not relations of {settings['ontology']}")
         nodes, edges, _ = graph_store.load(folder)
         excluded = set(self.limits["exclude_classes"])
-        self.nodes = {n["id"]: n for n in nodes if n["class"] not in excluded}
+        self.nodes = {n["id"]: n for n in nodes if n["class"] not in excluded and n.get("defined", True)}
         self.by_unit = defaultdict(list)
         for n in self.nodes.values():
             for u in n["provenance"]:
@@ -267,6 +278,13 @@ class GraphExpander:
             p = nxt
         return p
 
+    def _taken(self, context: list[dict], seeds) -> set[str]:
+        """Chunks the expansion may not add: the context, and with `seed_rest: false` the seeds' own chunks."""
+        have = {u["chunk_id"] for u in context}
+        if not self.limits["seed_rest"]:
+            have |= {u["chunk_id"] for nid in seeds for u in self.nodes[nid]["provenance"]}
+        return have
+
     def _expand_ppr(self, context: list[dict], chunks_by_id: dict[str, dict], trace: dict, question: str | None,
                     steps: dict | None) -> list[dict]:
         lim = self.limits
@@ -285,7 +303,7 @@ class GraphExpander:
             if i is not None:
                 reset[i] += weight[u["chunk_id"]] * lim["passage_weight"]
         scores = self._pagerank(reset / reset.sum())[self.ppr_first_unit:]
-        have = {u["chunk_id"] for u in context}
+        have = self._taken(context, nodes)
         position = {cid: i for i, cid in enumerate(chunks_by_id)}  # corpus order: the dict is built from chunks.jsonl
         order = sorted((i for i in range(len(self.ppr_units)) if scores[i] > 0 and self.ppr_units[i] not in have),
                        key=lambda i: (-round(float(scores[i]), 12), position[self.ppr_units[i]]))
@@ -313,6 +331,7 @@ class GraphExpander:
         if not reached:
             trace["fallback"] = "no seed node"
             return [], trace
+        have = self._taken(context, reached)
         frontier = list(reached)
         for hop in range(1, lim["hops"] + 1):
             nxt = []
@@ -329,7 +348,6 @@ class GraphExpander:
                     trace["edges"].append({"source": e["source"], "relation": e["relation"], "target": e["target"],
                                            "hop": hop, "direction": direction})
             frontier = nxt
-        have = {u["chunk_id"] for u in context}
         added = []
         for nid, (hop, e) in sorted(reached.items(), key=lambda kv: kv[1][0]):  # stable: discovery order within a hop
             units = [u for u in self.nodes[nid]["provenance"] if u["chunk_id"] not in have]

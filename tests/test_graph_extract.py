@@ -8,6 +8,7 @@ import pytest
 from conftest import DATA, PROMPTS
 from labkit.config import load_config
 from graphrag_ko import graph_build, graph_extract, graph_store, index, providers
+from graphrag_ko.chunking import chunk_stats
 from graphrag_ko.graph_extract import parse, render_ontology
 from graphrag_ko.ontology import load
 from graphrag_ko.qagen import Reply, UnusableReply
@@ -188,6 +189,34 @@ def test_a_prompt_with_the_wrong_placeholders_is_refused(extract_project):
     bad = EXTRACT.replace("prompts/extract_v1.md", "prompts/extract_open_v1.md").replace("temperature: 0}", "temperature: 0, schema: open}")
     with pytest.raises(ValueError, match="placeholders"):
         graph_build.build(cfg(project, bad))
+
+
+def test_the_model_receives_the_ontology_and_no_unfilled_field(extract_project):
+    """The starting prompt holds {ontology} in its system text."""
+    project, _ = extract_project
+    config = cfg(project)
+    x = graph_extract.Extractor(config, ONTOLOGY, graph_store.graph_settings(config), project)
+    sent = "\n".join(m["content"] for m in x.messages(CHUNK))
+    assert render_ontology(ONTOLOGY) in sent and CHUNK["content"] in sent
+    assert "{ontology}" not in sent and "{text}" not in sent
+    (project / "prompts" / "extract_v1.md").write_text("{ontology} {text}\n=== USER ===\nGo.", encoding="utf-8")
+    with pytest.raises(ValueError, match="user text"):
+        graph_extract.Extractor(config, ONTOLOGY, graph_store.graph_settings(config), project)
+
+
+@pytest.mark.parametrize("schema", ["ontology", "open"])
+def test_a_prompt_may_name_the_section_a_chunk_belongs_to(extract_project, schema):
+    project, _ = extract_project
+    body = ("{ontology}\n" if schema == "ontology" else "") + "Extract.\n=== USER ===\nPart of: {unit}\n{text}"
+    (project / "prompts" / "extract_unit.md").write_text("<!-- {unit} in the header is not a field -->\n" + body, encoding="utf-8")
+    text = EXTRACT.replace("extract_v1.md", "extract_unit.md").replace("temperature: 0}", f"temperature: 0, schema: {schema}}}")
+    pages, _ = index.kept_pages(cfg(project, text), project)
+    total = len(chunk_stats(pages, cfg(project)["chunking"]["max_chars"])[0])
+    out = graph_extract.pilot(cfg(project, text), n=total, seed=1, name="pilot_unit", root=project)
+    units = graph_store.index.read_pages(out / "units.jsonl")
+    page4 = [u for u in units if u["source"] == P and u["page"] == 4]  # 제7조 starts on p.3 and runs onto p.4
+    assert page4 and all(u["unit"] == f"{P} 제7조" for u in page4)
+    assert all(u["unit"].startswith(u["source"]) for u in units)
 
 
 def test_the_pilot_writes_a_hand_check_sheet_and_is_never_overwritten(extract_project):

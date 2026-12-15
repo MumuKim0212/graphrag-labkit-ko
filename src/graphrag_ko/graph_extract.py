@@ -6,7 +6,10 @@
 Config: `graph.extract: {provider, model, prompt, temperature, schema, max_failed_units}` (graphrag_ko.graph_store).
 
 Prompt file (graphrag_ko.promptfile): with `schema: ontology` its placeholders are exactly {ontology} and {text};
-with `schema: open` (card B, no ontology in the prompt) exactly {text}. {ontology} is `render_ontology`: the
+with `schema: open` (card B, no ontology in the prompt) exactly {text}. Either may also hold {unit}: the sections the chunk lies in
+(graphrag_ko.graph_rules.unit_labels, `형법 제229조`), or its document where no section covers it. Without it a chunk that
+is not the first of its section does not say which section it belongs to, so the model cannot name a relation's
+source. {ontology} may stand in the system or the user text, {unit} and {text} in the user text only. {ontology} is `render_ontology`: the
 classes, the relations with domain and range, and what is out of scope, from the ontology file. The reply is one JSON
 object (`reply_schema`; the Gemini adapter enforces it, with the class and relation names as enums under `ontology`):
 
@@ -178,15 +181,24 @@ class Extractor:
         self.o, self.settings = ontology, settings
         ex = settings["extract"]
         self.mode = ex["schema"]
-        self.system, self.user = promptfile.load(self.root / ex["prompt"], FIELDS[self.mode])
+        text = (self.root / ex["prompt"]).read_text(encoding="utf-8")
+        self.needs_unit = "{unit}" in text.split("-->", 1)[-1]  # the header comment is not sent
+        self.unit_labels: dict[str, str] = {}
+        self.system, self.user = promptfile.load(self.root / ex["prompt"],
+                                                 FIELDS[self.mode] + (("unit",) if self.needs_unit else ()))
+        per_chunk = sorted(set(promptfile.PLACEHOLDER.findall(self.system)) & {"text", "unit"})
+        if per_chunk:
+            raise ValueError(f"{ex['prompt']}: {per_chunk} belong in the user text: the system text is one for every chunk")
+        self.rendered = render_ontology(ontology)
+        self.system = promptfile.fill(self.system, {"ontology": self.rendered})
         register_json_prompt(self.system, reply_schema(ontology, self.mode))
         self.complete = get_provider(ex["provider"], ex["model"])
         self.cache = self.root / CACHE_DIR
-        self.rendered = render_ontology(ontology)
         self._ledger = threading.Lock()
 
     def messages(self, chunk: dict) -> list[dict]:
-        values = {"text": chunk["content"], **({"ontology": self.rendered} if self.mode == "ontology" else {})}
+        values = {"text": chunk["content"], **({"ontology": self.rendered} if self.mode == "ontology" else {}),
+                  **({"unit": self.unit_labels[chunk["chunk_id"]]} if self.needs_unit else {})}
         return [{"role": "system", "content": self.system}, {"role": "user", "content": promptfile.fill(self.user, values)}]
 
     def cache_key(self, messages: list[dict]) -> str:
@@ -226,11 +238,14 @@ class Extractor:
 
 
 def run(cfg: dict, ontology: Ontology, settings: dict, pages: list[dict], chunks: list[dict], workers: int = 4,
-        root: Path | None = None, alias_maps: dict | None = None) -> dict:
-    """Extract from `chunks`: {"nodes", "edges", "units" (per chunk), "calls", "stats"}."""
-    from .graph_rules import aliases as find_aliases
+        root: Path | None = None, alias_maps: dict | None = None, all_chunks: list[dict] | None = None) -> dict:
+    """Extract from `chunks`: {"nodes", "edges", "units" (per chunk), "calls", "stats"}. `all_chunks`: every chunk of
+    `pages`, when `chunks` is a sample of them (the pilot): placing a chunk in its section needs its neighbors."""
+    from .graph_rules import aliases as find_aliases, unit_labels
 
     extractor = Extractor(cfg, ontology, settings, root)
+    if extractor.needs_unit:
+        extractor.unit_labels = unit_labels(ontology, pages, all_chunks or chunks)
     maps = alias_maps if alias_maps is not None else find_aliases(ontology, pages, chunks)[0]
     with ThreadPoolExecutor(max(1, workers)) as pool:
         replies = list(pool.map(extractor.one, chunks))
@@ -252,6 +267,7 @@ def run(cfg: dict, ontology: Ontology, settings: dict, pages: list[dict], chunks
         refused.update(r)
         proposed.update(p)
         units.append({"chunk_id": chunk["chunk_id"], "source": chunk["source"], "page": chunk["page"],
+                      **({"unit": extractor.unit_labels[chunk["chunk_id"]]} if extractor.needs_unit else {}),
                       "content": chunk["content"], "entities": [n["id"] for n in ns],
                       "relations": [f"{e['source']} -{e['relation']}-> {e['target']} | {e['evidence'][0]}" for e in es],
                       "triples": [{"source": e["source"], "relation": e["relation"], "target": e["target"],
@@ -306,7 +322,8 @@ def pilot(cfg: dict, n: int, seed: int, name: str, workers: int = 4, pricing: st
         raise ValueError(f"--pilot must be 1..{len(chunks)} (the chunks), got {n}")
     picked = sorted(random.Random(seed).sample(range(len(chunks)), n))
     maps = find_aliases(ontology, pages, chunks)[0]  # short names are defined anywhere in a document, not only in the sample
-    result = run(cfg, ontology, settings, pages, [chunks[i] for i in picked], workers, root, alias_maps=maps)
+    result = run(cfg, ontology, settings, pages, [chunks[i] for i in picked], workers, root, alias_maps=maps,
+                 all_chunks=chunks)
     out.mkdir(parents=True)
     for file, rows in (("units.jsonl", result["units"]), ("calls.jsonl", result["calls"])):
         with (out / file).open("w", encoding="utf-8", newline="\n") as f:
