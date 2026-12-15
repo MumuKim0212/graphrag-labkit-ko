@@ -8,6 +8,7 @@ Keep guide comment in place after editing.
 - `baseline.yaml`: every setting of the baseline. Treat it as frozen from the first real run; labkit enforces it once an experiment that used it has been evaluated.
 - `pricing.yaml`: model prices; the only place prices live.
 - `<card>-<variant>.yaml`: one file per experiment variant, listing only what it changes.
+- `examples/`: an example variant for each system and graph option of this template (`examples/README.md`); labkit does not read that folder.
 
 ## Writing a variant
 

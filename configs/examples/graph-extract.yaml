@@ -1,0 +1,21 @@
+base: baseline.yaml
+name: 002_graph_extract
+card: experiments/002-graph-extract.md
+description: graph expansion over an LLM-extracted graph constrained by ontology/v1.yaml
+system: graph
+graph:
+  ontology: ontology/v1.yaml
+  builder: extract              # graphrag_ko.graph_extract: one cached, costed call per chunk
+  extract:
+    provider: gemini
+    model: example-extract-model  # pinned id, in configs/pricing.yaml
+    prompt: prompts/extract_v1.md
+    temperature: 0
+    schema: ontology            # open: card B, no ontology in the prompt (prompts/extract_open_v1.md)
+    max_failed_units: 0
+  resolve:                      # graphrag_ko.resolve: certain merges only, every merge in graph/merges.jsonl
+    aliases: ontology/aliases_v1.yaml   # optional; frozen like the ontology
+    similar_threshold: 0.9      # similar names get a similar_to edge, never a merge; audit it (graph_audit)
+  # build_id: 1                 # a rebuild with the same settings, for build noise (its own card)
+expansion:
+  max_units: 3

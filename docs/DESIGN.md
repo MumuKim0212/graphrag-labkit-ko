@@ -41,10 +41,12 @@ the prompts, the alias dictionary, the config. A new domain changes those files 
 | `graph_inspect` (CLI) | neighborhood of a unit or entity, export as Mermaid | new |
 | `graph_retrieve` | seeds from hybrid search, bounded expansion, units with provenance, trace | new |
 | `measures` | all-targets recall, citation recall over all targets, expansion noise, graph trace measures | new |
-| `graph_audit` (CLI) | draw a seeded sample, score triple precision and merge accuracy against hand labels | new |
-| `eval_by_type` (CLI) | paired difference with a 95% interval per question type (`set`) | new, on `labkit_ko.pairs` |
-| `ontology_induce` (CLI) | an LLM proposes an ontology from a corpus sample; a person reviews it into a new version (card D) | new |
-| PPR mode of `graph_retrieve` | personalized PageRank ranking, selected by config (card E) | new |
+| `graph_audit` (CLI) | draw a seeded sample, score triple precision and recall, merge accuracy and similar_to precision against hand labels | new (M5) |
+| `eval_by_type` (CLI) | paired difference with a 95% interval per question type (`set`), for grades or any metrics column | new (M5), on `labkit.eval.paired` |
+| `ontology_induce` (CLI) | an LLM proposes an ontology from a corpus sample; a person reviews it into a new version (card D) | **not built**: see section 9 |
+| PPR mode of `graph_retrieve` | personalized PageRank ranking, `expansion.rank: ppr` (card E) | new (M5) |
+| triple seeds of `graph_retrieve` | query-to-triple linking, `expansion.seed: triples` on a graph built with `graph.link.triples` | new (M5) |
+| `demo` (CLI) | the quick start without a key: a project over the synthetic statutes, four systems compared | new (M5) |
 
 Community summaries (card F in `docs/ONTOLOGY.md`) are not built: they serve corpus-wide summary questions, and a
 task without such questions cannot show their value.
@@ -64,13 +66,18 @@ Copied code is recorded in the README with its origin (MIT); code taken from Aut
     one of `contains` (span inside span), `mention` (a mention inside a span), `pattern`
   - `aliases: [{class, pattern with groups full, short}]`: how a short name is defined in the text; `{{alias:Class}}`
     in a pattern stands for the short names defined in the same document
-- Graph: `out/index/<key>/<scope>/graph/nodes.jsonl`, `edges.jsonl`, `aliases.jsonl`; every node and edge has
+- Graph: `out/index/<key>/<scope>/graph/nodes.jsonl`, `edges.jsonl`, `aliases.jsonl`, `merges.jsonl` (and
+  `triples.jsonl` with `triple_vectors.npy` when `graph.link.triples` is set); every node and edge has
   `provenance: [{chunk_id, source, page}]`. The index (chunks, vectors) and the graph share one folder, keyed by
   `index_keys` including `graph`; `build.json` holds the graph's record under `graph`.
 - Retrieval settings of `graph` and `hybrid-neighbors` live in a top-level `expansion` section (seed_units, max_units,
-  hops, fan_out, units_per_node, direction, relations, exclude_classes; window): not under `graph`, which is an index
+  hops, fan_out, units_per_node, direction, relations, exclude_classes, seed, seed_triples, rank, damping,
+  passage_weight; window): not under `graph`, which is an index
   key, so tuning the expansion never rebuilds the graph. Both systems keep the hybrid context and add at most
   `expansion.max_units` chunks after it; the trace is `steps["expansion"]` (graphrag_ko.graph_retrieve).
+- Graph audit set: `golden/graph_audit_v<N>.jsonl` (never under `golden.files`), drawn and scored by
+  graphrag_ko.graph_audit: a header row, units with their triples (`correct`, `missed`), merge and similar_to pairs
+  (`same`).
 
 ## 5. Build order
 
@@ -156,8 +163,9 @@ What changes here:
    ablation favors; it embeds each edge once at build time (costed). With no seed the system returns the hybrid
    result as is, and the trace says so.
 3. The PPR mode (card E) puts chunk nodes in the graph (an entity's provenance is its link to its chunks). It seeds
-   them with the hybrid score × `graph.ppr.passage_weight` (default 0.05) and uses `graph.ppr.damping` (default
-   0.5). Both are defaults to check on dev, not values carried over: they were tuned on English Wikipedia.
+   them with the hybrid score × `expansion.passage_weight` (default 0.05) and uses `expansion.damping` (default
+   0.5); built as `expansion.rank: ppr` (under `expansion`, not `graph`: a ranking setting must not change the index
+   key). Both are defaults to check on dev, not values carried over: they were tuned on English Wikipedia.
 4. Extraction budget: a pilot estimate of about 6-12 times the corpus tokens (2506.05690 Table 10) is the prior
    until the pilot measures it. Measures add context tokens per question beside quality, and `graph_validate` adds
    average degree.
@@ -167,5 +175,11 @@ What changes here:
    LightRAG's evaluation lacks.
 
 ## 9. Open
+
+- `ontology_induce` (card D) is not built. The ontology format is made for the rule builder: a relation's domain must
+  be the document class or a class with `sections`, and its range needs `patterns` (or `gazetteer`). An ontology an
+  LLM proposes has neither, and the `extract` builder checks the same file, so it needs those too. Before card D, the
+  format needs an extract-only mode (domain and range any class, no patterns) with its own checks; that is a format
+  change for the owner to decide.
 
 - Whether the trial folder is published (`rag-labkit-ko` published only the numbers).

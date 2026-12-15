@@ -4,7 +4,7 @@
 
 golden:
   files: [golden.jsonl]            # exactly these files in golden/ are loaded; others are ignored
-  # pages: corpus/pages.jsonl      # extracted page text, one {"file", "page", "text"} per line, for `labkit golden-check`
+  pages: corpus/pages.jsonl        # extracted page text, one {"file", "page", "text"} per line, for `labkit golden-check`
 
 max_score: 2                       # a fully correct answer scores this; grades are 0..max_score
 
@@ -12,21 +12,26 @@ max_score: 2                       # a fully correct answer scores this; grades 
 # `statuses` are the system's own `status` values that count as right, always a list (`statuses: [answered]`);
 # list two when either is acceptable.
 # Without `behaviors`, the status check is skipped.
-# answerable_default: answer_with_citation   # behavior assumed for answerable items without one
-# behaviors:
-#   answer_with_citation: {group: answer, statuses: [answered]}
-#   abstain_and_redirect: {group: abstain, statuses: [abstained]}
+answerable_default: answer_with_citation   # behavior assumed for answerable items without one
+behaviors:                         # graphrag_ko.system answers `answered` or `abstained`
+  answer_with_citation: {group: answer, statuses: [answered]}
+  abstain: {group: abstain, statuses: [abstained]}
 
 # Your own code: folders added to sys.path, then modules imported so their
 # @register_system / @register_judge / @register_measure run (docs/steps/02-baseline.md).
 pythonpath: [src]
-modules: []                        # e.g. [myproject.systems, myproject.judge]
+# systems hybrid, graph, hybrid-neighbors, decompose, closed_book; judge rubric-v1; measures all_targets, expansion
+modules: [graphrag_ko.system, graphrag_ko.judge, graphrag_ko.measures]
 
-measures: [retrieval, citation, status]   # per-question measures to compute (labkit.measures)
+# labkit's measures, then the template's (graphrag_ko.measures): all_targets (target_recall, all_targets_hit: every
+# target page, not any one) and expansion (what graph or neighbor expansion added, and its noise)
+measures: [retrieval, citation, status, all_targets, expansion]
 
-# index_keys: [corpus, chunking, embedding]   # config keys (dotted prefixes) that change your index (labkit.index)
-# Graph cards add their keys here, and their measures (docs/ONTOLOGY.md sections 3 and 5), together with the code.
-# index_dir: out/index/{index_key}/{scope}    # where your builder writes build.json {"calls": [...]}: reports cost.index_build_usd
+# config keys (dotted prefixes) that change the index folder (labkit.index); `graph` gives each ontology file,
+# builder, build id and link setting its own folder (graphrag_ko.graph_build). `expansion` is not one: a retrieval
+# setting never rebuilds the graph.
+index_keys: [corpus, chunking, retrieval.tokenizer, embedding, graph]
+index_dir: out/index/{index_key}/{scope}    # graphrag_ko.index and .graph_build write build.json {"calls": [...]} here: cost.index_build_usd
 main_branch: main                  # tick / approve / revoke are refused on any other git branch
 
 # report:

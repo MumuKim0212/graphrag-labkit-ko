@@ -16,8 +16,9 @@ fixes what is specific to graphs and ontologies.
 
 1. These rules are for a task run (a project made from this template). The template's own graph code is developed and
    tested beforehand on the synthetic corpus (`docs/DESIGN.md`). In a task run: steps 1-5 with a graph-free baseline
-   (hybrid retrieval). A closed-book control is also run; it is a changed config, so labkit asks for a card
-   (an answer-step change, no LLM-free gate). No graph card before step 5.
+   (hybrid retrieval, system `hybrid`). A closed-book control is also run (system `closed_book`,
+   `configs/examples/closed-book.yaml`); it is a changed config, so labkit asks for a card (an answer-step change, no
+   LLM-free gate: section 5 says `Gates passed? n/a`). No graph card before step 5.
 2. A graph card exists only if step 5 found a bucket it targets (section 6). If the buckets are empty or small, the
    headroom gate stops the card; record that as the result.
 3. Ladder of cards, one change each, each built on the last adopted config:
@@ -25,9 +26,15 @@ fixes what is specific to graphs and ontologies.
      context can look like a graph gain, so a graph card is compared with this control too) ·
    A structural graph without LLM (containment, cross-references, definition aliases, from the ontology's rules) ·
    B LLM extraction without a schema · C B with ontology constraints (ontology v1, hand designed) ·
-   D ontology induced by an LLM (v2) against v1 · E personalized PageRank retrieval · F community summaries (optional; the template does not build them).
+   D ontology induced by an LLM (v2) against v1 (the template has no tool for it: `docs/DESIGN.md` section 9) ·
+   E personalized PageRank retrieval (`expansion.rank: ppr`) · F community summaries (optional; the template does not
+   build them).
+   In the template: 0 is system `hybrid-neighbors`, A builder `rules`, B builder `extract` with `schema: open`, C
+   builder `extract` with `schema: ontology`; one example config each in `configs/examples/` (its README).
 4. Step 7 is not skipped by default: iterative retrieval or question decomposition is the strongest alternative to a
    graph, and a graph gain is only attributable to the graph when compared with it. A skip needs a recorded reason.
+   In the template it is system `decompose` (`configs/examples/decompose.yaml`); give it the graph card's context
+   size (`decompose.max_units` = `retrieval.k` + `expansion.max_units`).
 
 ## 2. Ontology lifecycle
 
@@ -76,11 +83,14 @@ fixes what is specific to graphs and ontologies.
 Put the question type in each golden item's `set` (for example `hop1`, `hop2`, `hop3`, `unanswerable`), so labkit's
 `by_set` reports each type; `split` stays `dev` / `test`.
 
-Register in `src/<package>/` with `@register_measure` and list in `labkit.yaml` `measures`:
+The template registers these in `graphrag_ko.measures` (measures `all_targets` and `expansion`, already listed in
+`labkit.yaml`); a new one goes there with `@register_measure`:
 
 - all-targets recall: share of the golden `targets` present in the context (labkit's `page_hit` is true when any one
   target is present, so it overstates multi-hop success); also `all_targets_hit` per question, and `evid_full`.
-- every retrieval measure is read per question type (`set`, above).
+- every retrieval measure is read per question type (`set`, above): labkit's `by_set` gives the means, and
+  `python -m graphrag_ko.eval_by_type --a <A> --b <B> --metric <column or correctness>` the paired difference with its
+  95% interval per type (section 8).
 - graph trace measures: share of gold units reached only through expansion, units added by expansion that are not
   gold (noise), expansion cost in context chars.
 - index measures (computed from the graph, not from questions, so they may be computed once on the corpus):
@@ -141,16 +151,25 @@ difference between two cards may be build variance, not the change. Therefore:
 
 **Graph audit set (extends step 1).** A small, hand-checked file for judging the graph itself, separate from the golden
 set and never used to tune on test:
-- `golden/graph_audit.jsonl` is NOT listed under `golden.files` in `labkit.yaml`, so labkit ignores it. It holds
-  (a) a random sample of source units drawn with a recorded seed, with the triples a person accepts for each, and
-  (b) a list of entity mention pairs labeled same / different, for entity resolution.
+- `golden/graph_audit_v1.jsonl` is NOT listed under `golden.files` in `labkit.yaml`, so labkit ignores it. It holds
+  (a) a random sample of source units drawn with a recorded seed, each with the built graph's triples for a person
+  to mark correct or not and the triples the graph missed, and (b) merges and `similar_to` pairs from entity
+  resolution, labeled same / different.
+- `python -m graphrag_ko.graph_audit draw --config <graph config> --seed N --out golden/graph_audit_v1.jsonl` writes it
+  with every label null (it refuses a file under `golden.files` and an existing file); `... score --audit <file>`
+  gives triple precision (per relation too), triple recall, merge accuracy and similar_to precision. A label left
+  null is unlabeled, never false. A second graph (another builder or ontology) gets its own drawn file.
+- Before the full build, `draw --pilot <name>` draws the same kind of file from an extraction pilot
+  (`python -m graphrag_ko.graph_extract --config ... --pilot N --seed S --name <name>`), so the pilot's precision is
+  hand-checked before the build is paid for.
 - Draw samples from the corpus, never from the questions. Record the seed and the reviewer in `golden/review_log.md`.
 - Freeze it like a golden file: a fix is a new file.
 
 **Ontology and extraction track (between step 5 and the first graph card).** labkit's step state cannot hold it, so it is
 recorded as `report/PROCESS.md` §6.0 (a subsection added before the experiment table) with these exit conditions, in
 order: step 5 names a graph-addressable bucket; ontology v1 written from corpus and dev questions only; extraction
-pilot done (calls, tokens, cost, schema conformance, hand-checked precision on the audit set); the full-build budget
+pilot done (calls, tokens, cost, schema conformance, hand-checked precision on the pilot's units: `graph_audit draw
+--pilot <name>`, labeled, then `score`); the full-build budget
 written into the first graph card's section 4 and into `docs/WORKFLOW.md`; owner agrees to the budget. Only then is
 the first graph card claimed.
 

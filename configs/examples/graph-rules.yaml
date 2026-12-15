@@ -1,0 +1,14 @@
+base: baseline.yaml
+name: 001_graph_rules
+card: experiments/001-graph-rules.md
+description: graph expansion over a rule-based graph from ontology/v1.yaml, at most 3 chunks added
+system: graph
+graph:
+  ontology: ontology/v1.yaml    # the file, so labkit freezes it once an evaluated run used it
+  builder: rules                # graphrag_ko.graph_rules: the ontology's patterns, no model
+expansion:                      # graphrag_ko.graph_retrieve; not an index key
+  max_units: 3                  # chunks added after the hybrid context, at most
+  hops: 1
+  fan_out: 5
+  # seed_units: 5               # default retrieval.k
+  # relations: [refers_to]      # default: every relation but `contains`

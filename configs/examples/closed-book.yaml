@@ -1,0 +1,10 @@
+base: baseline.yaml
+name: 007_closed_book
+card: experiments/007-closed-book.md   # an answer-step card: section 5 says `Gates passed? n/a`
+description: no retrieval, the answer model alone; what the model knows without the documents
+system: closed_book
+answer:
+  provider: gemini
+  model: example-answer-model
+  prompt: prompts/closed_book_v1.md
+  temperature: 0

@@ -1,0 +1,9 @@
+base: 001-graph-rules.yaml      # on top of an adopted graph card: the same graph, another ranking
+name: 003_graph_ppr
+card: experiments/003-graph-ppr.md
+description: personalized PageRank ranks the added chunks instead of breadth-first hops (card E)
+expansion:
+  max_units: 3
+  rank: ppr
+  damping: 0.5                  # HippoRAG 2's values, tuned on English Wikipedia: check on dev
+  passage_weight: 0.05

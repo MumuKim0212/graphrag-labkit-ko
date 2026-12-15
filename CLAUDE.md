@@ -30,7 +30,7 @@ _One line: what the system answers, over which corpus._ Deadline: _date_.
 | Prompts | `prompts/README.md` and the header comment of each prompt file |
 | Project-wide settings (golden files, behaviors, modules, measures) | `labkit.yaml` |
 | Pipeline code | the module docstrings; the result contract is `labkit.systems` |
-| Ontology, graph index, graph retrieval, a graph card, triage of graph failures | `docs/ONTOLOGY.md` (project layer on top of the steps), then `ontology/README.md` |
+| Ontology, graph index, graph retrieval, a graph card, triage of graph failures | `docs/ONTOLOGY.md` (project layer on top of the steps), then `ontology/README.md`; example configs per system in `configs/examples/README.md` |
 | Why these choices, known pitfalls | `notes/` (human-facing, Korean) |
 
 Where a section is named, read that section; the rest of the file is reference for other tasks.

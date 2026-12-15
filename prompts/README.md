@@ -13,3 +13,4 @@ Keep guide comment in place after editing.
   - A judge prompt the config does not name is not checked; keeping it unedited is yours to do.
 - Start each file with a header comment: what it is for, which step or card introduced it, what changed from the previous version, and which placeholders it expects (`{question}`, `{context}`, …). A placeholder that is never filled goes to the model verbatim, and the run looks fine. Smoke-test one question and read the prompt as sent.
 - Use the same answer prompt in the baseline and in a structure variant when you want to measure structure alone.
+- Starting versions shipped with the template (adapt before their first run, then frozen): `answer_v1` (`hybrid`, `graph`, `hybrid-neighbors`, `decompose`), `judge_v1` (`rubric-v1`), `extract_v1` / `extract_open_v1` (builder `extract`, `schema: ontology` / `open`), `decompose_v1`, `closed_book_v1`. Each header lists its placeholders; `tests/test_template_files.py` checks them.

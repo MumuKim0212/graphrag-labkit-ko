@@ -1,0 +1,12 @@
+base: 001-graph-rules.yaml
+name: 004_graph_triples
+card: experiments/004-graph-triples.md
+description: seeds from the question's nearest triples (query-to-triple linking) instead of the hybrid chunks
+graph:
+  ontology: ontology/v1.yaml
+  builder: rules
+  link: {triples: true}         # embeds every edge once at build (costed, node graph.link.embed): a new index folder
+expansion:
+  max_units: 3
+  seed: triples
+  seed_triples: 5

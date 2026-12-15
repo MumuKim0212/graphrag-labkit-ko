@@ -1,0 +1,8 @@
+base: baseline.yaml
+name: 005_neighbors
+card: experiments/005-neighbors.md
+description: adjacent chunks of the same file after the hybrid context, the non-graph control at equal size
+system: hybrid-neighbors
+expansion:
+  max_units: 3                  # the same as the graph card it controls
+  window: 1
