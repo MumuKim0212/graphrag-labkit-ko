@@ -34,15 +34,17 @@ Status: planned
 
 ## 5. LLM-free results
 
-- Gates passed? no
+- Gates passed? {gates}
 """
 
 
-def write_card(project: Path, number: str, slug: str, change: str, config: str) -> str:
-    """experiments/<number>-<slug>.md and configs/<number>-<slug>.yaml (`config` holds the changed keys); returns the
+def write_card(project: Path, number: str, slug: str, change: str, config: str, gates: str = "no") -> str:
+    """experiments/<number>-<slug>.md and configs/<number>-<slug>.yaml (`config` holds the changed keys, `gates` the
+    section 5 answer: `n/a` lets labkit run an answer-step change); returns the
     config path relative to the project."""
     (project / "experiments").mkdir(exist_ok=True)
-    (project / "experiments" / f"{number}-{slug}.md").write_text(CARD.format(number=number, slug=slug, change=change),
+    (project / "experiments" / f"{number}-{slug}.md").write_text(CARD.format(number=number, slug=slug, change=change,
+                                                                              gates=gates),
                                                                   encoding="utf-8")
     name = f"configs/{number}-{slug}.yaml"
     (project / name).write_text(f"base: baseline.yaml\nname: {number}_{slug.replace('-', '_')}\n"

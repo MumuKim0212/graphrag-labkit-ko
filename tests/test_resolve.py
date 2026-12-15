@@ -87,6 +87,9 @@ def test_the_alias_file_is_checked(tmp_path):
     ({"ontology": "o.yaml", "extract": {"model": "m", "prompt": "p"}}, "only read by builder"),
     ({"ontology": "o.yaml", "resolve": {"similar_threshold": 1.5}}, "similar_threshold"),
     ({"ontology": "o.yaml", "resolve": {"similar_threshold": 0.9}}, "embedding"),
+    ({"ontology": "o.yaml", "link": {"triples": True}}, "embedding"),
+    ({"ontology": "o.yaml", "link": {"triples": "yes"}}, "true or false"),
+    ({"ontology": "o.yaml", "link": {"edges": True}}, "unknown keys"),
 ])
 def test_graph_settings_refuse_mistakes(graph, message):
     with pytest.raises(ValueError, match=message):

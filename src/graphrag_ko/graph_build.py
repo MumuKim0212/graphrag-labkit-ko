@@ -8,6 +8,7 @@ Config:
       ontology: ontology/v1.yaml     # the file, not the folder, so labkit freezes it once an evaluated run used it
       builder: rules                 # graphrag_ko.graph_rules (no model) | extract (graphrag_ko.graph_extract)
       extract: {...}                 # builder extract only; resolve: {...} optional (graphrag_ko.graph_store)
+      link: {triples: true}          # optional: embed every edge once, for `expansion.seed: triples` (embed_triples)
 
 `graph` must be one of labkit.yaml's `index_keys` (with corpus, chunking, retrieval.tokenizer, embedding): another
 ontology file or builder gets its own folder. The folder holds what graphrag_ko.index builds (chunks, tokens,
@@ -93,14 +94,43 @@ def build(cfg: dict, scope: str = index.SCOPE, root: Path | None = None, workers
         if not report["ok"]:
             raise GraphErrors(f"the graph has errors; nothing marked as built in {folder}:\n{format_report(report)}")
         graph_store.write(folder, nodes, edges, aliases, merges)
+        triples = 0
+        if settings.get("link", {}).get("triples"):
+            triples, link_calls = embed_triples(cfg, folder, nodes, edges)
+            calls += link_calls
         return {"calls": calls, "record": {"graph": {**expected, "ontology_version": ontology.version,
                                                      "nodes": len(nodes), "edges": len(edges), "aliases": len(aliases),
-                                                     "merges": len(merges), "nodes_by_class": report["nodes_by_class"],
+                                                     "merges": len(merges), "triples": triples,
+                                                     "nodes_by_class": report["nodes_by_class"],
                                                      "edges_by_relation": report["edges_by_relation"],
                                                      "stats": stats, "resolve": resolve_stats,
                                                      "validation": summary(report)}}}
 
     return index.build(cfg, scope, root, extend=extend)
+
+
+def triple_text(edge: dict, names: dict) -> str:
+    return f"{names.get(edge['source'], edge['source'])} {edge['relation']} {names.get(edge['target'], edge['target'])}"
+
+
+def embed_triples(cfg: dict, folder: Path, nodes: list[dict], edges: list[dict]) -> tuple[int, list[dict]]:
+    """graph.link.triples: every edge but similar_to embedded once as "<source name> <relation> <target name>"
+    (HippoRAG 2's query-to-triple linking, docs/DESIGN.md section 8.1 item 2), written to graph/triples.jsonl and
+    graph/triple_vectors.npy (row i = line i); the calls (node `graph.link.embed`) go to build.json."""
+    import numpy as np
+
+    names = {n["id"]: n.get("name", n["id"]) for n in nodes}
+    kept = [e for e in edges if e["relation"] != "similar_to"]
+    rows = [{"source": e["source"], "relation": e["relation"], "target": e["target"], "text": triple_text(e, names)}
+            for e in kept]
+    vectors, calls = (index.embed_chunks(cfg, [{"content": r["text"]} for r in rows], node="graph.link.embed",
+                                         title="triple") if rows else (np.zeros((0, 1), dtype=np.float32), []))
+    out = folder / graph_store.GRAPH_DIR
+    with (out / graph_store.TRIPLES).open("w", encoding="utf-8", newline="\n") as f:
+        for r in rows:
+            f.write(json.dumps(r, ensure_ascii=False) + "\n")
+    np.save(out / graph_store.TRIPLE_VECTORS, np.asarray(vectors, dtype=np.float32), allow_pickle=False)
+    return len(rows), calls
 
 
 def main(argv: list[str]) -> int:

@@ -8,12 +8,13 @@ import subprocess
 import sys
 from pathlib import Path
 
+import numpy as np
 import pytest
 
 from cards import write_card
 from labkit.config import load_config
 from labkit.contract import check_result, plain
-from graphrag_ko import graph_build, index, measures
+from graphrag_ko import graph_build, graph_store, index, measures
 from graphrag_ko.graph_retrieve import expansion_settings
 from graphrag_ko.system import GraphSystem, HybridSystem, NeighborSystem
 import statutes
@@ -165,3 +166,73 @@ def test_three_systems_compared_through_labkit_retrieval_only(statute_project):
     for name in ("dev_001_graph_rules_retrieval", "dev_002_neighbors_retrieval"):
         assert multi[name]["target_recall"] >= base["target_recall"]
         assert 0 < multi[name]["expansion_units"] <= 3 and multi[name]["units"] <= base["units"] + 3
+
+
+def test_ppr_settings_are_checked():
+    base = {"retrieval": {"k": 3}}
+    s = expansion_settings({**base, "expansion": {"max_units": 2, "rank": "ppr"}}, "graph")
+    assert (s["damping"], s["passage_weight"]) == (0.5, 0.05) and "hops" not in s
+    inherited = expansion_settings({**base, "expansion": {"max_units": 2, "rank": "ppr", "hops": 2, "fan_out": 1}},
+                                   "graph")
+    assert inherited["ignored"] == ["fan_out", "hops"] and "hops" not in inherited
+    assert expansion_settings({**base, "expansion": {"max_units": 2, "damping": 0.5, "seed_triples": 3}},
+                              "graph")["ignored"] == ["damping", "seed_triples"]
+    for section, message in (({"max_units": 2, "rank": "ppr", "damping": 1}, "damping"),
+                             ({"max_units": 2, "rank": "ppr", "passage_weight": -0.1}, "passage_weight"),
+                             ({"max_units": 2, "rank": "walk"}, "rank")):
+        with pytest.raises(ValueError, match=message):
+            expansion_settings({**base, "expansion": section}, "graph")
+
+
+def test_ppr_adds_the_best_scored_chunks_after_the_hybrid_context(graph_cfg):
+    q = M01["question"]
+    cfg = {**graph_cfg, "expansion": {"max_units": 3, "rank": "ppr"}}
+    hybrid = HybridSystem(graph_cfg).retrieve(q, "default")
+    system = GraphSystem(cfg)
+    assert system.ready() == (True, "")
+    steps = {"calls": []}
+    context = system.retrieve(q, "default", steps)
+    added = context[len(hybrid):]
+    assert context[: len(hybrid)] == hybrid and 0 < len(added) <= 3
+    assert all(u["via"] == "ppr" and u["ppr"] > 0 for u in added)
+    assert [u["ppr"] for u in added] == sorted((u["ppr"] for u in added), reverse=True)
+    trace = steps["expansion"]
+    assert trace["seeds"] and trace["fallback"] is None and trace["limits"]["rank"] == "ppr"
+    again = {"calls": []}
+    assert system.retrieve(q, "default", again) == context
+    expander = system._expander("default")
+    reset = np.zeros(len(expander.ppr_index))
+    reset[0] = 1.0
+    assert expander._pagerank(reset).sum() == pytest.approx(1.0)
+    assert check_result(plain({"status": "retrieval_only", "context": context, "steps": steps,
+                               "searches": [{"query": q, "chunk_ids": [u["chunk_id"] for u in context]}]})) is None
+    row = measures.all_targets(M01, {"context": context}, {})
+    assert row["target_recall"] >= measures.all_targets(M01, {"context": hybrid}, {})["target_recall"]
+
+
+def test_triple_seeds_link_the_question_to_embedded_triples(statute_project):
+    cfg = copy.deepcopy(load_config(statute_project / "configs" / "graph.yaml"))
+    cfg["graph"]["link"] = {"triples": True}
+    folder = graph_build.build(cfg)
+    record = json.loads((folder / "build.json").read_text(encoding="utf-8"))
+    n_triples = record["graph"]["triples"]
+    assert n_triples == sum(1 for line in (folder / "graph" / "triples.jsonl").read_text(encoding="utf-8").splitlines())
+    assert sum(c["node"] == "graph.link.embed" for c in record["calls"]) == n_triples > 0
+    for rank in ("bfs", "ppr"):
+        system = GraphSystem({**cfg, "system": "graph",
+                              "expansion": {"max_units": 3, "seed": "triples", "seed_triples": 2, "rank": rank}})
+        assert system.ready() == (True, "")
+        steps = {"calls": []}
+        context = system.retrieve(M01["question"], "default", steps)
+        trace = steps["expansion"]
+        assert trace["seeds"] and all("from_triple" in s for s in trace["seeds"])
+        assert len({s["from_triple"] for s in trace["seeds"]}) <= 2
+        assert [c["node"] for c in steps["calls"]] == ["retrieve.embed", "retrieve.link.embed"]
+        assert len(context) <= 3 + 3
+    unlinked = copy.deepcopy(cfg)
+    del unlinked["graph"]["link"]
+    assert any("link" in p for p in graph_store.verify(folder, unlinked))  # the folder of the linked config
+    plain_cfg = load_config(statute_project / "configs" / "graph.yaml")
+    graph_build.build(plain_cfg)
+    with pytest.raises(ValueError, match="graph.link"):
+        GraphSystem({**plain_cfg, "system": "graph", "expansion": {"max_units": 1, "seed": "triples"}}).ready()

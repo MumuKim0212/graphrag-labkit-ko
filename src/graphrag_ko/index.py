@@ -133,15 +133,17 @@ def document_title(chunk: dict) -> str:
     return Path(chunk["source"]).stem
 
 
-def embed_chunks(cfg: dict, chunks: list[dict]) -> tuple[np.ndarray, list[dict]]:
-    """One unit vector per chunk, in chunk order, and the recorded calls (labkit.cost.record_call)."""
+def embed_chunks(cfg: dict, chunks: list[dict], node: str = "index.embed",
+                 title: str | None = None) -> tuple[np.ndarray, list[dict]]:
+    """One unit vector per chunk, in chunk order, and the recorded calls (labkit.cost.record_call). `node` and
+    `title` (default: the chunk's file name) let graphrag_ko.graph_build embed other texts the same way."""
     emb = embedding_settings(cfg)
     embed = get_embedder(emb["provider"], emb["model"], emb["dims"])
 
     def one(chunk: dict):
         for attempt in range(EMBED_ATTEMPTS):
             try:
-                return embed(chunk["content"], "document", document_title(chunk))
+                return embed(chunk["content"], "document", title or document_title(chunk))
             except Exception as e:
                 if attempt == EMBED_ATTEMPTS - 1 or not is_transient(e):
                     raise
@@ -151,7 +153,7 @@ def embed_chunks(cfg: dict, chunks: list[dict]) -> tuple[np.ndarray, list[dict]]
         replies = list(pool.map(one, chunks))
     steps: dict = {"calls": []}
     for reply in replies:
-        record_call(steps, node="index.embed", model=reply.model, kind="embedding", input_tokens=reply.input_tokens,
+        record_call(steps, node=node, model=reply.model, kind="embedding", input_tokens=reply.input_tokens,
                     seconds=reply.seconds)
     return np.asarray([r.vector for r in replies], dtype=np.float32), steps["calls"]
 

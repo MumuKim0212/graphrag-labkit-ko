@@ -36,6 +36,8 @@ from . import index
 
 GRAPH_DIR = "graph"
 MAX_EVIDENCE = 5
+TRIPLES = "triples.jsonl"          # graph.link.triples: the embedded edges, row i = vector i
+TRIPLE_VECTORS = "triple_vectors.npy"
 BUILDERS = ("rules", "extract")
 SCHEMAS = ("ontology", "open")
 
@@ -53,7 +55,7 @@ def graph_settings(cfg: dict) -> dict:
     graph = cfg.get("graph")
     if not isinstance(graph, dict) or not graph.get("ontology"):
         raise ValueError("the config has no `graph: {ontology: ontology/<version>.yaml, builder: rules}` section")
-    _keys(graph, {"ontology", "builder", "build_id", "extract", "resolve"}, "graph")
+    _keys(graph, {"ontology", "builder", "build_id", "extract", "resolve", "link"}, "graph")
     builder = graph.get("builder", "rules")
     if builder not in BUILDERS:
         raise ValueError(f"graph.builder must be one of {BUILDERS}, got {builder!r}")
@@ -87,6 +89,14 @@ def graph_settings(cfg: dict) -> dict:
         if threshold is not None and not cfg.get("embedding"):
             raise ValueError("graph.resolve.similar_threshold embeds node names: the config needs an `embedding` section")
         out["resolve"] = {"aliases": rs.get("aliases"), "similar_threshold": threshold}
+    if "link" in graph:
+        lk = graph["link"] or {}
+        _keys(lk, {"triples"}, "graph.link")
+        if not isinstance(lk.get("triples", False), bool):
+            raise ValueError("graph.link.triples must be true or false")
+        if lk.get("triples") and not cfg.get("embedding"):
+            raise ValueError("graph.link.triples embeds every edge: the config needs an `embedding` section")
+        out["link"] = {"triples": bool(lk.get("triples"))}
     return out
 
 
@@ -111,7 +121,8 @@ def expected_record(cfg: dict, root: Path | None = None) -> dict:
     return {"ontology": settings["ontology"], "ontology_sha256": hashes[settings["ontology"]],
             "builder": settings["builder"], "build_id": settings["build_id"],
             "versions": {"rules": RULES_VERSION, "extract": EXTRACT_VERSION, "resolve": RESOLVE_VERSION},
-            "files": {k: v for k, v in hashes.items() if k != settings["ontology"]}}
+            "files": {k: v for k, v in hashes.items() if k != settings["ontology"]},
+            **({"link": settings["link"]} if settings.get("link", {}).get("triples") else {})}
 
 
 def verify(folder: Path, cfg: dict, root: Path | None = None) -> list[str]:
@@ -128,7 +139,10 @@ def verify(folder: Path, cfg: dict, root: Path | None = None) -> list[str]:
     if diffs:
         problems.append(f"the graph was built differently ({'; '.join(diffs)}): an ontology, prompt or alias file a "
                         f"build used is frozen; write a new version and point the config at it, or delete {folder}")
-    for name in ("nodes.jsonl", "edges.jsonl"):
+    if record.get("link") and "link" not in expected:  # the other way round is in `diffs`
+        problems.append(f"the graph was built with link {record['link']!r}, the config has none: point the config at "
+                        f"the same graph section, or delete {folder} and build again")
+    for name in ("nodes.jsonl", "edges.jsonl", *((TRIPLE_VECTORS, TRIPLES) if expected.get("link") else ())):
         if not (folder / GRAPH_DIR / name).is_file():
             problems.append(f"{folder / GRAPH_DIR / name} is missing: delete {folder} and build again")
     return problems

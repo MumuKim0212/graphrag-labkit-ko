@@ -254,6 +254,8 @@ def run(cfg: dict, ontology: Ontology, settings: dict, pages: list[dict], chunks
         units.append({"chunk_id": chunk["chunk_id"], "source": chunk["source"], "page": chunk["page"],
                       "content": chunk["content"], "entities": [n["id"] for n in ns],
                       "relations": [f"{e['source']} -{e['relation']}-> {e['target']} | {e['evidence'][0]}" for e in es],
+                      "triples": [{"source": e["source"], "relation": e["relation"], "target": e["target"],
+                                   "evidence": e["evidence"][:1]} for e in es],
                       "refused": dict(r)})
         for n in ns:
             kept = nodes.setdefault(n["id"], {**n, "provenance": []})
@@ -339,7 +341,8 @@ def main(argv: list[str]) -> int:
           f"({s.get('cached_calls', 0)} from the cache), {s.get('failed_units', 0)} failed; "
           f"{s['relations_kept']} of {s['relations_proposed']} relations kept, refused {s['refused']}; "
           f"cost {'n/a' if cost is None else round(cost['usd'], 4)} USD")
-    print(f"hand-check sheet: {out / 'units.jsonl'}")
+    print(f"hand-check: python -m graphrag_ko.graph_audit draw --pilot {args.name} --seed {args.seed} "
+          f"--out golden/graph_audit_{args.name}.jsonl, label it, then `graph_audit score`")
     return 0
 
 

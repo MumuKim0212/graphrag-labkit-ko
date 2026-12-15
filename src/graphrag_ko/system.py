@@ -9,6 +9,23 @@ context as it is and add at most `expansion.max_units` chunks after it, with the
 answer step is the same. `graph` reads the index folder graphrag_ko.graph_build wrote and is not ready while the graph
 is stale (graphrag_ko.graph_store.verify).
 
+`decompose` (the strongest non-graph alternative, step 7; docs/ONTOLOGY.md section 1): one model call splits the
+question into sub-questions, each is searched like the question itself, and the lists are merged. Config:
+
+    decompose: {provider, model, prompt, temperature: 0, max_queries: 3, k_per_query: 3, max_units: 6}
+
+The prompt file has exactly the placeholder {question}; the reply is {"queries": [str]}. Every search, the question's
+own and each sub-question's, keeps its top `k_per_query` chunks (at most `retrieval.pool`). The context is the
+question's chunks first, then the sub-questions' lists taken in turn (round robin), without repeats, up to
+`max_units` in all (set it to `retrieval.k` + `expansion.max_units` to compare with `graph` at equal size). Each
+search is listed in `searches`; `steps["first_context"]` holds the question's own chunks (labkit's `first_` measures),
+`steps["decompose"]` the queries and a `fallback` when the reply was unusable (the context is then the question's
+own). The call is recorded under node `decompose`, so a `--retrieval-only` run of this system is not LLM-free.
+
+`closed_book` (the control without retrieval, docs/ONTOLOGY.md section 1): one call with a prompt whose only
+placeholder is {question} and the answer reply schema; no context, no citations (source numbers the model gives are
+listed in `steps["invalid_sources"]`). It has no `retrieve`, so labkit refuses a `--retrieval-only` run of it.
+
 What labkit receives per question (labkit.systems):
 - `context`: the top `retrieval.k` chunks, each {chunk_id, source, page, content, score} from the index folder:
   exactly what the answer model reads. A chunk that shares no token with the question (BM25 score 0) is never
@@ -233,9 +250,9 @@ class HybridSystem:
         steps: dict = {"calls": []}
         start = time.perf_counter()
         context = self.retrieve(question, scope, steps)
-        searches = [{"query": question, "chunk_ids": [u["chunk_id"] for u in context],
-                     "seconds": time.perf_counter() - start}]
-        base = {"context": context, "searches": searches, "n_searches": 1, "steps": steps}
+        searches = steps.pop("searches", None) or [{"query": question, "chunk_ids": [u["chunk_id"] for u in context],
+                                                    "seconds": time.perf_counter() - start}]
+        base = {"context": context, "searches": searches, "n_searches": len(searches), "steps": steps}
         if not context:
             return {**base, "status": "abstained", "answer": NO_CONTEXT, "citations": []}
         (system, user), complete = self._answer_setup()
@@ -264,12 +281,13 @@ def make_hybrid(cfg: dict) -> HybridSystem:
 
 
 class _Expanding(HybridSystem):
-    def expand(self, context: list[dict], scope: str) -> tuple[list[dict], dict]:
+    def expand(self, context: list[dict], scope: str, question: str, steps: dict) -> tuple[list[dict], dict]:
         raise NotImplementedError
 
     def retrieve(self, question: str, scope: str, steps: dict | None = None) -> list[dict]:
-        context = super().retrieve(question, scope, steps)
-        added, trace = self.expand(context, scope)
+        own = steps if steps is not None else {"calls": []}
+        context = super().retrieve(question, scope, own)
+        added, trace = self.expand(context, scope, question, own)
         if steps is not None:
             steps["expansion"] = trace
         return context + added
@@ -298,8 +316,8 @@ class GraphSystem(_Expanding):
                 self._chunks_by_id = {c["chunk_id"]: c for c in chunks}
             return self._expanders[scope]
 
-    def expand(self, context, scope):
-        return self._expander(scope).expand(context, self._chunks_by_id)
+    def expand(self, context, scope, question, steps):
+        return self._expander(scope).expand(context, self._chunks_by_id, question, steps)
 
 
 class NeighborSystem(_Expanding):
@@ -307,7 +325,7 @@ class NeighborSystem(_Expanding):
         super().__init__(cfg)
         expansion_settings(cfg, "neighbors")
 
-    def expand(self, context, scope):
+    def expand(self, context, scope, question, steps):
         return expand_neighbors(self.cfg, context, self._scope(scope)[0])
 
 
@@ -319,3 +337,151 @@ def make_graph(cfg: dict) -> GraphSystem:
 @register_system("hybrid-neighbors")
 def make_hybrid_neighbors(cfg: dict) -> NeighborSystem:
     return NeighborSystem(cfg)
+
+
+DECOMPOSE_FIELDS = ("question",)
+DECOMPOSE_SCHEMA = {"type": "object", "properties": {"queries": {"type": "array", "items": {"type": "string"}}},
+                    "required": ["queries"]}
+
+
+def _whole(value, name: str, minimum: int = 1) -> int:
+    if isinstance(value, bool) or not isinstance(value, int) or value < minimum:
+        raise ValueError(f"{name} must be a whole number of at least {minimum}, got {value!r}")
+    return value
+
+
+class DecomposeSystem(HybridSystem):
+    def __init__(self, cfg: dict):
+        super().__init__(cfg)
+        d = cfg.get("decompose")
+        if not isinstance(d, dict) or not d.get("model") or not d.get("prompt") or "max_units" not in d:
+            raise ValueError("system decompose needs `decompose: {model, prompt, max_units}` (provider, temperature, "
+                             "max_queries, k_per_query optional)")
+        unknown = set(d) - {"provider", "model", "prompt", "temperature", "max_queries", "k_per_query", "max_units"}
+        if unknown:
+            raise ValueError(f"decompose: unknown keys {sorted(unknown)}")
+        self.d = {"provider": d.get("provider", "gemini"), "model": d["model"], "prompt": d["prompt"],
+                  "temperature": float(d.get("temperature", 0)),
+                  "max_queries": _whole(d.get("max_queries", 3), "decompose.max_queries"),
+                  "k_per_query": _whole(d.get("k_per_query", self.k), "decompose.k_per_query"),
+                  "max_units": _whole(d["max_units"], "decompose.max_units")}
+        if self.d["k_per_query"] > self.pool_k:
+            raise ValueError(f"decompose.k_per_query ({self.d['k_per_query']}) is more than retrieval.pool "
+                             f"({self.pool_k}): each search keeps at most `pool` chunks")
+        self._decomposer = None
+
+    def _setup(self):
+        with self._lock:
+            if self._decomposer is None:
+                system, user = promptfile.load(project_root() / self.d["prompt"], DECOMPOSE_FIELDS)
+                register_json_prompt(system, DECOMPOSE_SCHEMA)
+                self._decomposer = (system, user, get_provider(self.d["provider"], self.d["model"]))
+            return self._decomposer
+
+    def ready(self) -> tuple[bool, str]:
+        try:
+            promptfile.load(project_root() / self.d["prompt"], DECOMPOSE_FIELDS)
+        except (OSError, ValueError) as e:
+            return False, f"decompose.prompt: {e}"
+        return super().ready()
+
+    def _queries(self, question: str, steps: dict) -> tuple[list[str], str | None]:
+        system, user, complete = self._setup()
+        messages = [{"role": "system", "content": system},
+                    {"role": "user", "content": promptfile.fill(user, {"question": question.strip()})}]
+        try:
+            value = json.loads(call(complete, messages, "decompose", steps, self.d["temperature"]))
+        except (UnusableReply, json.JSONDecodeError) as e:
+            return [], f"{type(e).__name__}: {e}"
+        raw = value.get("queries") if isinstance(value, dict) else None
+        if not isinstance(raw, list):
+            return [], "the reply has no list `queries`"
+        queries = []
+        for q in raw:
+            q = " ".join(str(q).split())
+            if q and q != question.strip() and q not in queries:
+                queries.append(q)
+        return queries[: self.d["max_queries"]], None if queries else "no sub-question"
+
+    def retrieve(self, question: str, scope: str, steps: dict | None = None) -> list[dict]:
+        own = steps if steps is not None else {"calls": []}
+        start = time.perf_counter()
+        pool, key = self._ranked(question, scope, own)  # the same list length as each sub-question's
+        own["pool"], own["index_key"] = pool, key
+        first = pool[: self.d["k_per_query"]]
+        searches = [{"query": question, "chunk_ids": [u["chunk_id"] for u in first],
+                     "seconds": time.perf_counter() - start}]
+        queries, fallback = self._queries(question, own)
+        lists = []
+        for q in queries:
+            start = time.perf_counter()
+            found = self._ranked(q, scope, {"calls": own["calls"]})[0][: self.d["k_per_query"]]  # keep `lists`
+            lists.append(found)
+            searches.append({"query": q, "chunk_ids": [u["chunk_id"] for u in found],
+                             "seconds": time.perf_counter() - start})
+        context = list(first[: self.d["max_units"]])
+        seen = {u["chunk_id"] for u in context}
+        for rank in range(self.d["k_per_query"]):
+            for found in lists:
+                if rank < len(found) and found[rank]["chunk_id"] not in seen and len(context) < self.d["max_units"]:
+                    seen.add(found[rank]["chunk_id"])
+                    context.append(found[rank])
+        if steps is not None:
+            steps["first_context"] = first
+            steps["decompose"] = {"queries": queries, "fallback": fallback}
+            steps["searches"] = searches
+        return context
+
+
+class ClosedBookSystem:
+    """No retrieval: the answer model alone (see the module docstring)."""
+
+    def __init__(self, cfg: dict):
+        self.cfg = cfg
+        answer = cfg.get("answer") or {}
+        if not answer.get("model") or not answer.get("prompt"):
+            raise ValueError("closed_book needs answer.model and answer.prompt (a prompt with only {question})")
+        self._lock = threading.Lock()
+        self._setup_done = None
+
+    def ready(self) -> tuple[bool, str]:
+        try:
+            promptfile.load(project_root() / self.cfg["answer"]["prompt"], DECOMPOSE_FIELDS)
+        except (OSError, ValueError) as e:
+            return False, f"answer.prompt: {e}"
+        return True, ""
+
+    def _setup(self):
+        with self._lock:
+            if self._setup_done is None:
+                answer = self.cfg["answer"]
+                system, user = promptfile.load(project_root() / answer["prompt"], DECOMPOSE_FIELDS)
+                register_json_prompt(system, ANSWER_SCHEMA)
+                self._setup_done = (system, user, get_provider(answer.get("provider", "gemini"), answer["model"]))
+            return self._setup_done
+
+    def run(self, question: str, scope: str) -> dict:
+        system, user, complete = self._setup()
+        steps: dict = {"calls": []}
+        base = {"context": [], "searches": [], "n_searches": 0, "steps": steps, "citations": []}
+        messages = [{"role": "system", "content": system},
+                    {"role": "user", "content": promptfile.fill(user, {"question": question.strip()})}]
+        try:
+            text = call(complete, messages, "answer", steps, float(self.cfg["answer"].get("temperature", 0)))
+            answerable, answer, sources = parse_answer(text)
+        except (UnusableReply, ValueError) as e:
+            return {**base, "status": "error", "error": f"{type(e).__name__}: {e}"}
+        steps["answer_text"] = answer
+        if sources:
+            steps["invalid_sources"] = sources
+        return {**base, "status": "answered" if answerable else "abstained", "answer": answer}
+
+
+@register_system("decompose")
+def make_decompose(cfg: dict) -> DecomposeSystem:
+    return DecomposeSystem(cfg)
+
+
+@register_system("closed_book")
+def make_closed_book(cfg: dict) -> ClosedBookSystem:
+    return ClosedBookSystem(cfg)

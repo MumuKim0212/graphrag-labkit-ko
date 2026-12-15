@@ -204,3 +204,27 @@ def test_the_pilot_writes_a_hand_check_sheet_and_is_never_overwritten(extract_pr
     with pytest.raises(ValueError, match="no price"):
         graph_extract.pilot(cfg(project, EXTRACT.replace("fake-extract", "unpriced-model")), n=1, seed=1,
                             name="pilot_003", root=project)
+
+
+def test_a_pilot_is_drawn_for_hand_checking_before_the_full_build(extract_project):
+    from graphrag_ko import graph_audit
+
+    project, _ = extract_project
+    graph_extract.pilot(cfg(project), n=4, seed=1, name="pilot_001", root=project)
+    rows = graph_audit.draw_pilot("pilot_001", None, 0, project)
+    head, units = rows[0], rows[1:]
+    assert head["pilot"] == "pilot_001" and head["pilot_seed"] == 1 and head["failed_units"] == 0
+    assert head["graph"]["model"] == "fake-extract" and len(units) == 4
+    assert sum(len(u["triples"]) for u in units) > 0
+    assert all(t["correct"] is None and t["source_name"] for u in units for t in u["triples"])
+    two = graph_audit.draw_pilot("pilot_001", 2, 0, project)
+    assert len(two) == 3 and two == graph_audit.draw_pilot("pilot_001", 2, 0, project)
+    for u in units:
+        for t in u["triples"]:
+            t["correct"] = True
+    s = graph_audit.score(rows)
+    assert s["pilot"] == "pilot_001" and s["triple_precision"] == 1.0 and "pilot pilot_001" in graph_audit.format_score(s)
+    with pytest.raises(ValueError, match="--units"):
+        graph_audit.draw_pilot("pilot_001", 9, 0, project)
+    with pytest.raises(FileNotFoundError):
+        graph_audit.draw_pilot("pilot_009", None, 0, project)
