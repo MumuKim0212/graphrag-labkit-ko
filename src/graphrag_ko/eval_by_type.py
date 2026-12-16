@@ -4,6 +4,7 @@ per type (docs/ONTOLOGY.md section 8: one average over all questions is not a co
     python -m graphrag_ko.eval_by_type --a dev_000_baseline_retrieval --b dev_001_graph_rules_retrieval --metric target_recall
     python -m graphrag_ko.eval_by_type --a dev_000_baseline --b dev_003_graph --metric correctness [--json]
     python -m graphrag_ko.eval_by_type --a test_000_baseline --b test_003_graph --metric correctness --final
+    python -m graphrag_ko.eval_by_type --a dev_000_baseline --b dev_003_graph --without-correct dev_002_closed_book
 
 `--metric correctness` reads the judge grades (grades.jsonl, divided by the summary's max_score); any other name is a
 column of metrics.jsonl (labkit.measures and graphrag_ko.measures: target_recall, all_targets_hit, gold, evid, ...),
@@ -14,6 +15,10 @@ type is read from the golden `set` each result recorded, and a question whose se
 Per type and for all questions: n, both means, the difference B - A with its 95% interval (labkit.eval.paired,
 bootstrap with a fixed seed), and the question IDs B does better and A does better. Below labkit's SMALL_N paired
 questions an interval says little, and the line says so. A test experiment needs --final, as in `labkit compare`.
+`--without-correct <experiment>` leaves out the questions that experiment answered fully correctly (its grade is the
+maximum), of every type: with the closed-book control, the questions the model could answer without retrieval say
+little about retrieval. The same questions leave both sides; a compared question that experiment has no grade for is
+refused, not guessed.
 For an answer comparison that separates judge-only changes from answer changes, use graphrag_ko.pairs.
 """
 
@@ -56,6 +61,18 @@ def load_values(name: str, metric: str, final: bool = False, root: Path | None =
     return values, sets
 
 
+def without_correct(a: dict, b: dict, control: dict, name: str) -> tuple[dict, dict, list[str]]:
+    """(a, b) without the questions `control` answered fully correctly, and those questions."""
+    both = a.keys() & b.keys()
+    missing = sorted(both - control.keys())
+    if missing:
+        raise ValueError(f"{name} has no grade for {len(missing)} compared questions: {missing[:5]}")
+    out = sorted(q for q in both if control[q] == 1)
+    if len(out) == len(both):
+        raise ValueError(f"{name} answered every compared question fully correctly: nothing is left to compare")
+    return {q: a[q] for q in both - set(out)}, {q: b[q] for q in both - set(out)}, out
+
+
 def by_type(a: dict, b: dict, sets_a: dict, sets_b: dict) -> dict:
     both = sorted(a.keys() & b.keys())
     moved = [q for q in both if sets_a.get(q) != sets_b.get(q)]
@@ -93,10 +110,17 @@ def main(argv: list[str]) -> int:
     parser.add_argument("--b", required=True)
     parser.add_argument("--metric", default="correctness")
     parser.add_argument("--final", action="store_true", help="allow test experiments (last workflow step only)")
+    parser.add_argument("--without-correct", metavar="EXPERIMENT",
+                        help="leave out the questions this experiment (the closed-book control) got fully correct")
     parser.add_argument("--json", action="store_true")
     args = parser.parse_args(argv)
     a, sets_a = load_values(args.a, args.metric, args.final)
     b, sets_b = load_values(args.b, args.metric, args.final)
+    if args.without_correct:
+        control, _ = load_values(args.without_correct, "correctness", args.final)
+        a, b, left_out = without_correct(a, b, control, args.without_correct)
+        print(f"without {len(left_out)} questions {args.without_correct} got fully correct: {', '.join(left_out) or '-'}",
+              file=sys.stderr if args.json else sys.stdout)
     result = by_type(a, b, sets_a, sets_b)
     print(json.dumps(result, ensure_ascii=False, indent=1) if args.json else format_table(result, args.a, args.b, args.metric))
     return 0

@@ -114,6 +114,16 @@ def test_by_type_splits_the_comparison_and_refuses_moved_questions():
         eval_by_type.by_type(a, b, sets, {**sets, "M01": "single"})
 
 
+def test_questions_the_control_got_right_leave_both_sides():
+    a, b = {"S01": 0.0, "S02": 1.0, "M01": 0.5}, {"S01": 1.0, "S02": 1.0, "M01": 0.5, "U01": 1.0}
+    left, right, out = eval_by_type.without_correct(a, b, {"S01": 0.5, "S02": 1.0, "M01": 0.0}, "closed")
+    assert out == ["S02"] and left == {"S01": 0.0, "M01": 0.5} and right == {"S01": 1.0, "M01": 0.5}
+    with pytest.raises(ValueError, match="no grade for 1"):
+        eval_by_type.without_correct(a, b, {"S01": 1.0, "S02": 1.0}, "closed")
+    with pytest.raises(ValueError, match="nothing is left"):
+        eval_by_type.without_correct(a, b, dict.fromkeys(a, 1.0), "closed")
+
+
 def test_alternatives_through_labkit(cfg, statute_project):
     root = statute_project
     decompose = write_card(root, "003", "decompose", "question decomposition, the strongest non-graph alternative",
