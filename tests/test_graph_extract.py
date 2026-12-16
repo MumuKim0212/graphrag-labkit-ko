@@ -2,6 +2,7 @@
 add to the graph, each refusal counted by reason, the cache, failed units, and the pilot."""
 
 import json
+from dataclasses import replace
 
 import pytest
 
@@ -47,6 +48,30 @@ def test_a_cross_document_name_and_a_short_name_resolve_in_the_key():
     nodes, *_ = parse(reply([(f"「{W}」 제2조", "Article"), ("주차장조례", "Ordinance")], []),
                       {**CHUNK, "source": W}, ONTOLOGY, "ontology", {"Ordinance": ["주차장조례"]}, {"주차장조례": P})
     assert {n["id"] for n in nodes} == {f"Article:{W} 제2조", f"Ordinance:{P}"}
+
+
+def with_subparts():
+    article = replace(ONTOLOGY.classes["Article"], subparts=[r"제\d+[항호](?:의\d+)?", "단서"])
+    return replace(ONTOLOGY, classes={**ONTOLOGY.classes, "Article": article})
+
+
+@pytest.mark.parametrize("name", ["제5조제2항", f"{P} 제5조 제2항제1호의2", f"「{P}」 제5조제2항 단서", "주차장조례 제5조제1호"])
+def test_a_paragraph_named_by_the_model_is_its_article(name):
+    entities = [("제3조", "Article"), (name, "Article")]
+    relations = [("제3조", "refers_to", name, "제5조에 따른 감면 대상자")]
+    shorts, flat = {"Ordinance": ["주차장조례"]}, {"주차장조례": P}
+    _, (edge,), refused, _ = parse(reply(entities, relations), CHUNK, with_subparts(), "ontology", shorts, flat)
+    assert edge["target"] == f"Article:{P} 제5조" and not refused
+    _, (edge,), _, _ = parse(reply(entities, relations), CHUNK, with_subparts(), "open", shorts, flat)
+    assert edge["target"] == f"Article:{name}"  # no schema, so no class knows its parts
+
+
+def test_an_article_citing_its_own_paragraph_is_a_self_loop_and_a_branch_number_is_kept():
+    o = with_subparts()
+    entities = [("제3조", "Article"), ("제3조제1항", "Article"), ("제3조의2", "Article")]
+    _, edges, refused, _ = parse(reply(entities, [("제3조", "refers_to", "제3조제1항", "제5조에 따른"),
+                                                  ("제3조", "refers_to", "제3조의2", "제5조에 따른")]), CHUNK, o, "ontology", {}, {})
+    assert refused == {"self_loop": 1} and edges[0]["target"] == f"Article:{P} 제3조의2"
 
 
 @pytest.mark.parametrize("entities,relations,reason", [

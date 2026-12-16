@@ -26,7 +26,9 @@ Under `schema: open` the class and relation checks are skipped; the rest hold.
 
 Keys: an entity's name is matched in full against its class's patterns (with the chunk's document and the short
 names that document defines, graphrag_ko.graph_rules); a match gives the class's key (`제5조` in 주차장 조례 becomes
-`가람시 주차장 조례 제5조`, the id the rules builder gives), any other name is its own key (spaces collapsed).
+`가람시 주차장 조례 제5조`, the id the rules builder gives), any other name is its own key (spaces collapsed). A name that
+ends in the class's `subparts` (`제5조제2항`) is first cut to the name without them, so a paragraph is its article; what
+then links a node to itself is refused as `self_loop`. Under `schema: open` a name stays as the model wrote it.
 Every node and edge gets the chunk as provenance; graphrag_ko.resolve merges afterwards.
 
 Cache: out/cache/extract/<hh>/<hash>.json, the hash of the whole request: the messages as sent (so the prompt file,
@@ -107,6 +109,9 @@ def _no_space(text: str) -> str:
 
 def canonical_key(o: Ontology, cls: str, name: str, doc_key: str, shorts: dict, flat_aliases: dict) -> str:
     oc = o.classes.get(cls)
+    if oc and oc.subparts:
+        tail = "|".join(f"(?:{compile_pattern(p, shorts).pattern})" for p in oc.subparts)
+        name = re.sub(rf"(?:\s*(?:{tail}))+$", "", name) or name
     for p in (oc.patterns if oc else []):
         m = compile_pattern(p, shorts).fullmatch(name)
         if m:
@@ -141,7 +146,8 @@ def parse(text: str, chunk: dict, o: Ontology, mode: str, shorts: dict, flat_ali
         if mode == "ontology" and cls not in o.classes:
             refused["unknown_class"] += 1
             continue
-        nid = f"{cls}:{canonical_key(o, cls, name, doc_key, shorts, flat_aliases)}"
+        key = canonical_key(o, cls, name, doc_key, shorts, flat_aliases) if mode == "ontology" else flat_aliases.get(name, name)
+        nid = f"{cls}:{key}"
         if name in names and names[name] != nid:
             refused["ambiguous_name"] += 1
             continue

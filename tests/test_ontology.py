@@ -57,6 +57,7 @@ def mutate(path: list, value):
     (["classes", 1, "patterns", 1], "(?P<doc__2>{{alias:Law}})\\s*제(?P<num__2>\\d+조)", "names no class"),
     (["classes", 2, "key"], "{doc} {name}", "gazetteer"),
     (["classes", 0, "key"], "{name} 법", "document class"),
+    (["classes", 1, "subparts"], ["(?:제\\d+항)?"], "empty text"),
     (["classes", 0, "sections"], ["^「(?P<name>[^」]+)」"], "takes no `sections`"),
     (["classes", 2, "colour"], "red", "unknown keys"),
     (["relations", 1, "domain"], "Paragraph", "not a class"),

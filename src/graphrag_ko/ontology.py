@@ -15,6 +15,7 @@ The domain lives in this file, not in code: graphrag_ko.graph_rules reads only w
         sections: ['^제(?P<num>\\d+조(?:의\\d+)?)\\(']   # headers: each opens a span of this class (MULTILINE)
         patterns: ['(?:「(?P<doc__1>[^」]+)」\\s*)?제(?P<num>\\d+조(?:의\\d+)?)']
         key: '{doc} 제{num}'
+        subparts: ['제\\d+[항호]']                     # 제3조제2항 in a model's reply is 제3조
       - name: Term
         description: ...
         patterns: ['"(?P<name>[^"]+)"(?:이)?란']
@@ -29,7 +30,10 @@ The domain lives in this file, not in code: graphrag_ko.graph_rules reads only w
 Classes:
 - `name` (a word: letters, digits, `_`), `description` (required), `patterns` (mention regexes), `sections` (header
   regexes; a class with sections is a *span class*), `key` (default `{name}`), `gazetteer` (default false; needs
-  key `{name}`).
+  key `{name}`), `subparts` (regexes, default none).
+- `subparts` name the parts inside one node of the class (paragraphs of an article) that the ontology does not model.
+  A model's name that ends in them is the node without them (graphrag_ko.graph_extract, schema `ontology`); mention
+  patterns do not need it, since they end before the part.
 - `key` is a template over the regex groups. A group named `x__1`, `x__2` fills `x` (Python allows a group name
   once per regex, so alternatives use suffixes). `{doc}` is the key of the document the match is in, unless the
   match has a `doc` group; every other field must be a group of every pattern and section of the class.
@@ -77,6 +81,7 @@ class OntClass:
     sections: list[str] = field(default_factory=list)
     key: str = "{name}"
     gazetteer: bool = False
+    subparts: list[str] = field(default_factory=list)
 
     @property
     def is_span(self) -> bool:
@@ -175,12 +180,13 @@ def _load_class(raw, i: int, class_names: set[str]) -> OntClass:
     where = f"classes[{i}]"
     if not isinstance(raw, dict):
         raise OntologyError(f"{where} must be a mapping")
-    unknown = set(raw) - {"name", "description", "patterns", "sections", "key", "gazetteer"}
+    unknown = set(raw) - {"name", "description", "patterns", "sections", "key", "gazetteer", "subparts"}
     if unknown:
         raise OntologyError(f"{where}: unknown keys {sorted(unknown)}")
     c = OntClass(name=_name(raw.get("name"), f"{where}.name"), description=_text(raw.get("description"), f"{where}.description"),
                  patterns=_texts(raw.get("patterns"), f"{where}.patterns"), sections=_texts(raw.get("sections"), f"{where}.sections"),
-                 key=_text(raw.get("key", "{name}"), f"{where}.key"), gazetteer=raw.get("gazetteer", False))
+                 key=_text(raw.get("key", "{name}"), f"{where}.key"), gazetteer=raw.get("gazetteer", False),
+                 subparts=_texts(raw.get("subparts"), f"{where}.subparts"))
     if not isinstance(c.gazetteer, bool):
         raise OntologyError(f"{where}.gazetteer must be true or false")
     if c.gazetteer and (c.key != "{name}" or not c.patterns):
@@ -188,6 +194,9 @@ def _load_class(raw, i: int, class_names: set[str]) -> OntClass:
                             "looked up as plain text)")
     if not c.patterns and not c.sections:
         raise OntologyError(f"{where} ({c.name}): give `patterns`, `sections` or both, or nothing can find it")
+    for j, p in enumerate(c.subparts):
+        if _check_regex(p, f"{where}.subparts[{j}]", class_names).fullmatch(""):
+            raise OntologyError(f"{where}.subparts[{j}] matches an empty text: {p!r}")
     needed = set(c.key_fields()) - {"doc"}
     if not c.key_fields():
         raise OntologyError(f"{where}.key {c.key!r} uses no {{field}}")
