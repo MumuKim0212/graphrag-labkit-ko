@@ -208,5 +208,5 @@ Korean statutes, 63 laws; numbers in the README, causes in the trial's `report/E
   format needs an extract-only mode (domain and range any class, no patterns) with its own checks; that is a format
   change for the owner to decide.
 
-- The trial repository is prepared for publishing as `graphrag-labkit-law` (owner, 2026-12-17; not pushed yet). It holds no KoBLEX
-  file, golden set or statute text.
+- The trial repository is public as [graphrag-labkit-law](https://github.com/MumuKim0212/graphrag-labkit-law) (owner,
+  2026-12-19). It holds no KoBLEX file, golden set or statute text.

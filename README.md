@@ -64,7 +64,7 @@ PYTHONPATH=src .venv/Scripts/python -m graphrag_ko.demo ../graphrag-demo
 
 ## 시험 실행 (2026년 12월)
 
-별도 저장소(`graphrag-labkit-law`)에서 법령 63개(조문 8,250개)와 질문 284개로 전 과정을 돌렸다. 질문은 KoBLEX 194개, 답변 불가 40개, 조문을 이어야 하는 질문 50개다. 이 템플릿에는 그 데이터와 기록이 없다.
+별도 저장소([graphrag-labkit-law](https://github.com/MumuKim0212/graphrag-labkit-law))에서 법령 63개(조문 8,250개)와 질문 284개로 전 과정을 돌렸다. 질문은 KoBLEX 194개, 답변 불가 40개, 조문을 이어야 하는 질문 50개다. 이 템플릿에는 그 데이터와 기록이 없다.
 
 | 비교 | 질문 | 점수 (0~1) | 차이 (95% CI) | 나아짐 / 나빠짐 |
 |---|---|---|---|---|
