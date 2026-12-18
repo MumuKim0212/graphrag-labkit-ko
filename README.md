@@ -1,4 +1,4 @@
-# graphrag-ontology-ko
+# graphrag-labkit-ko
 
 한국어 문서를 위한 **GraphRAG + 온톨로지 참조 시스템이자 프로젝트 템플릿**.
 [rag-labkit](https://github.com/MumuKim0212/rag-labkit)의 계약에 맞춰 만들고, labkit의 8단계 실험 절차(베이스라인, 노이즈 측정, 카드당 변경 1개, test 1회)로 실행한다.
