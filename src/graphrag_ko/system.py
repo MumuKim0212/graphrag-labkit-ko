@@ -57,6 +57,12 @@ Answer step (`run`), one model call:
 - config `answer: {provider: gemini, model: ..., prompt: prompts/answer_v1.md, temperature: 0}`; the prompt file
   follows graphrag_ko.promptfile, with placeholders {question} and {context};
 - the context is the k chunks numbered [1]..[k], each with its file and page;
+- `answer.source_labels: {file: corpus/page_map.tsv, format: "제{label}"}` (optional) shows the section's own name
+  instead of `p.<page>`, in the passages the model reads and in the source list after the answer. Set it when a page is
+  a section whose number is not its page number (an article of a law: page 69 of 선원법 is 제56조): the model otherwise
+  writes the page as the article number. The file is tab-separated, one row per page: file, page, label, then any
+  other columns; lines starting with # are skipped. `format` is optional (default `{label}`). `ready()` refuses the
+  batch when a page of the index has no label. `citations` keep the page, so the measures do not change;
 - the reply is one JSON object {"answerable": bool, "answer": str, "sources": [int]} (the Gemini adapter asks for
   that schema). `answerable: false` -> status `abstained` with no citations; else `answered`, and each source number
   is mapped in code to its chunk's {chunk_id, source, page}. A number outside 1..k is dropped and listed in
@@ -73,6 +79,7 @@ import json
 import math
 import threading
 import time
+from pathlib import Path
 
 import numpy as np
 from rank_bm25 import BM25Okapi
@@ -106,8 +113,42 @@ class StaleIndex(RuntimeError):
     pass
 
 
-def format_context(units: list[dict]) -> str:
-    return "\n\n".join(f"[{i}] {u['source']} p.{u['page']}\n{u['content']}" for i, u in enumerate(units, 1))
+def label_settings(cfg: dict) -> dict | None:
+    """The config's `answer.source_labels`, checked, or None when it is not set."""
+    value = (cfg.get("answer") or {}).get("source_labels")
+    if value is None:
+        return None
+    if not isinstance(value, dict) or set(value) - {"file", "format"} or not isinstance(value.get("file"), str):
+        raise ValueError(f"answer.source_labels must be {{file: <tsv>, format: <text with {{label}}>}}, got {value!r}")
+    form = value.get("format", "{label}")
+    if not isinstance(form, str) or form.count("{label}") != 1:
+        raise ValueError(f"answer.source_labels.format must hold {{label}} exactly once, got {form!r}")
+    return {"file": value["file"], "format": form}
+
+
+def load_labels(path: Path, form: str) -> dict[tuple[str, int], str]:
+    """{(file, page): the text shown instead of `p.<page>`}."""
+    labels: dict[tuple[str, int], str] = {}
+    for n, line in enumerate(path.read_text(encoding="utf-8-sig").splitlines(), 1):
+        if not line.strip() or line.startswith("#"):
+            continue
+        cells = [c.strip() for c in line.split("\t")]
+        if len(cells) < 3 or not cells[0] or not cells[1].isdecimal() or not cells[2]:
+            raise ValueError(f"{path.name} line {n}: expected file, page number and label separated by tabs")
+        key = (cells[0], int(cells[1]))
+        if key in labels:
+            raise ValueError(f"{path.name} line {n}: {key[0]} page {key[1]} has a label already")
+        labels[key] = form.replace("{label}", cells[2])
+    return labels
+
+
+def place(unit: dict, labels: dict | None = None) -> str:
+    """Where a chunk comes from, as the model and the user read it: `file p.3`, or the section's own name."""
+    return f"{unit['source']} {labels[unit['source'], unit['page']] if labels else 'p.' + str(unit['page'])}"
+
+
+def format_context(units: list[dict], labels: dict | None = None) -> str:
+    return "\n\n".join(f"[{i}] {place(u, labels)}\n{u['content']}" for i, u in enumerate(units, 1))
 
 
 def parse_answer(text: str) -> tuple[bool, str, list[int]]:
@@ -165,6 +206,8 @@ class HybridSystem:
                                          or not math.isfinite(dense_weight) or dense_weight <= 0):
             raise ValueError(f"retrieval.dense_weight must be a finite number above 0, got {dense_weight!r}")
         self.dense_weight = float(dense_weight) if dense_weight is not None else 1.0
+        self._label_settings = label_settings(cfg)  # refuse a bad section before the batch
+        self._labels: dict[tuple[str, int], str] | None = None
         self._scopes: dict[str, tuple] = {}
         self._lock = threading.Lock()
         self._prompt: tuple[str, str] | None = None
@@ -182,6 +225,22 @@ class HybridSystem:
                 vectors = load_vectors(folder, len(chunks)) if self.method == "hybrid" else None
                 self._scopes[scope] = (chunks, BM25Okapi(tokens), record["index_key"], vectors)
             return self._scopes[scope]
+
+    def _source_labels(self) -> dict[tuple[str, int], str] | None:
+        """The labels of `answer.source_labels`, checked against the index: every indexed page has one."""
+        if self._label_settings is None:
+            return None
+        chunks = self._scope(SCOPE)[0]
+        with self._lock:
+            if self._labels is None:
+                name = self._label_settings["file"]
+                labels = load_labels(project_root() / name, self._label_settings["format"])
+                missing = sorted({(c["source"], c["page"]) for c in chunks} - set(labels))
+                if missing:
+                    raise ValueError(f"{name} has no label for {len(missing)} indexed page(s), first: "
+                                     f"{missing[0][0]} page {missing[0][1]}")
+                self._labels = labels
+            return self._labels
 
     def _answer_setup(self):
         with self._lock:
@@ -209,6 +268,10 @@ class HybridSystem:
                 promptfile.load(project_root() / prompt, ANSWER_FIELDS)
             except ValueError as e:
                 return False, str(e)
+        try:
+            self._source_labels()
+        except (OSError, ValueError) as e:
+            return False, f"answer.source_labels: {e}"
         self.tokenize(["warm up"])
         return True, ""
 
@@ -255,10 +318,11 @@ class HybridSystem:
         base = {"context": context, "searches": searches, "n_searches": len(searches), "steps": steps}
         if not context:
             return {**base, "status": "abstained", "answer": NO_CONTEXT, "citations": []}
+        labels = self._source_labels()
         (system, user), complete = self._answer_setup()
         messages = [{"role": "system", "content": system},
                     {"role": "user", "content": promptfile.fill(user, {"question": question.strip(),
-                                                                         "context": format_context(context)})}]
+                                                                         "context": format_context(context, labels)})}]
         try:
             text = call(complete, messages, "answer", steps, float((self.cfg.get("answer") or {}).get("temperature", 0)))
             answerable, answer, sources = parse_answer(text)
@@ -270,7 +334,7 @@ class HybridSystem:
         citations, used, invalid = cite(context, sources)
         if invalid:
             steps["invalid_sources"] = invalid
-        listing = "; ".join(f"[{n}] {context[n - 1]['source']} p.{context[n - 1]['page']}" for n in used)
+        listing = "; ".join(f"[{n}] {place(context[n - 1], labels)}" for n in used)
         return {**base, "status": "answered", "answer": answer + (f"{SOURCES_PREFIX}{listing}" if listing else ""),
                 "citations": citations}
 

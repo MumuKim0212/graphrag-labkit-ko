@@ -69,6 +69,59 @@ def test_the_model_reads_the_numbered_passages_with_file_and_page(setup):
     assert not promptfile.PLACEHOLDER.search(system["content"] + user["content"])
 
 
+def label_file(cfg, project, drop=None):
+    """Labels that differ from the page numbers, as article numbers do (`<page + 100>조의2`)."""
+    pages = sorted({(c["source"], c["page"]) for c in HybridSystem(cfg)._scope("default")[0]})
+    rows = [f"{s}\t{p}\t{p + 100}조의2\tsome title" for s, p in pages if (s, p) != drop]
+    (project / "corpus" / "labels.tsv").write_text("# file\tpage\tlabel\ttitle\n" + "\n".join(rows) + "\n", encoding="utf-8")
+    cfg["answer"]["source_labels"] = {"file": "corpus/labels.tsv", "format": "제{label}"}
+    return pages
+
+
+def test_source_labels_replace_the_page_for_the_model_and_the_reader_but_not_in_the_citations(setup, project):
+    cfg, state = setup
+    plain_context = HybridSystem(cfg).run(QUESTION, "default")["context"]
+    label_file(cfg, project)
+    system = HybridSystem(cfg)
+    assert system.ready() == (True, "")
+    result = system.run(QUESTION, "default")
+    first, user = result["context"][0], state["sent"][-1]["messages"][1]["content"]
+    assert result["context"] == plain_context  # retrieval does not see the labels
+    assert f"[1] {first['source']} 제{first['page'] + 100}조의2\n{first['content']}" in user
+    assert not any(f"] {u['source']} p.{u['page']}" in user for u in result["context"])
+    assert result["answer"] == f"8자 이상입니다.\n\n출처: [1] {first['source']} 제{first['page'] + 100}조의2"
+    assert result["citations"] == [{k: first[k] for k in ("chunk_id", "source", "page")}]
+    assert check_result(plain(result)) is None
+
+
+def test_an_indexed_page_without_a_label_stops_the_batch(setup, project):
+    cfg, _ = setup
+    pages = label_file(cfg, project)
+    label_file(cfg, project, drop=pages[0])
+    ok, why = HybridSystem(cfg).ready()
+    assert not ok and "no label for 1 indexed page" in why and pages[0][0] in why
+
+
+def test_a_missing_or_broken_label_file_stops_the_batch(setup, project):
+    cfg, _ = setup
+    cfg["answer"]["source_labels"] = {"file": "corpus/none.tsv"}
+    assert not HybridSystem(cfg).ready()[0]
+    for text in ("a\tb\tc\n", "a\t1\n", "a\t1\tx\na\t1\ty\n"):
+        (project / "corpus" / "labels.tsv").write_text(text, encoding="utf-8")
+        cfg["answer"]["source_labels"] = {"file": "corpus/labels.tsv"}
+        ok, why = HybridSystem(cfg).ready()
+        assert not ok and "labels.tsv line" in why
+
+
+@pytest.mark.parametrize("value", ["corpus/labels.tsv", {}, {"file": 3}, {"file": "a.tsv", "format": "제"},
+                                   {"file": "a.tsv", "prefix": "제"}])
+def test_a_bad_source_labels_section_is_refused(setup, value):
+    cfg, _ = setup
+    cfg["answer"]["source_labels"] = value
+    with pytest.raises(ValueError, match="source_labels"):
+        HybridSystem(cfg)
+
+
 def test_not_answerable_is_an_abstention_without_citations(setup):
     cfg, state = setup
     state["reply"] = '{"answerable": false, "answer": "제공된 문서에서 답을 찾을 수 없습니다.", "sources": [2]}'

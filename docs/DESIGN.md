@@ -15,6 +15,11 @@ documents. Read this when developing the template's own code. A project made fro
 
 Not in scope: a general pipeline framework, an ontology editor UI, a Neo4j or RDF server, several model providers.
 
+Why no OWL, RDF or reasoner: the graph has one job, finding articles linked to a retrieved one. A YAML schema and an
+in-memory graph cover that, and the rule-based ontology (two classes, explicit references) leaves little to infer. Plain
+files also fit labkit: each version is hashed and frozen, and every node and edge keeps its source chunks. Reconsider if
+a project needs class hierarchies, consistency checks or data exchange with other ontologies.
+
 ## 2. Principle
 
 Domain knowledge lives in files, not in code: the ontology (classes, relations, and the patterns that recognize them),
@@ -60,18 +65,19 @@ Copied code is recorded in the README with its origin (MIT); code taken from Aut
 - Ontology: `ontology/<version>.yaml`; the full format is the docstring of `src/graphrag_ko/ontology.py`, an example
   `tests/data/ontology_statutes.yaml`.
   - `version`, `description`, `out_of_scope: [text]`, `document_class` (each source file is a node of it)
-  - `classes: [{name, description, patterns: [regex], sections: [regex], key, gazetteer}]`: `patterns` find mentions,
+  - `classes: [{name, description, patterns: [regex], sections: [regex], key, gazetteer, subparts: [regex], more, through}]`:
+    `patterns` find mentions, `more` and `through` read the lists and ranges inside one, `subparts` fold a paragraph into its article,
     `sections` find headers that open a span (an article); `key` names the node from the regex groups (`{doc} 제{num}`)
-  - `relations: [{name, domain, range, description, rule, patterns: [regex with group target], max_targets}]`, `rule`
+  - `relations: [{name, domain, range, description, rule, patterns: [regex with group target], targets, max_targets}]`, `rule`
     one of `contains` (span inside span), `mention` (a mention inside a span), `pattern`
-  - `aliases: [{class, pattern with groups full, short}]`: how a short name is defined in the text; `{{alias:Class}}`
-    in a pattern stands for the short names defined in the same document
+  - `aliases: [{class, pattern with groups full, short}]`, or a fixed one `{class, document, short, full}`: how a short name is
+    defined in the text; `{{alias:Class}}` in a pattern stands for the short names defined in the same document
 - Graph: `out/index/<key>/<scope>/graph/nodes.jsonl`, `edges.jsonl`, `aliases.jsonl`, `merges.jsonl` (and
   `triples.jsonl` with `triple_vectors.npy` when `graph.link.triples` is set); every node and edge has
   `provenance: [{chunk_id, source, page}]`. The index (chunks, vectors) and the graph share one folder, keyed by
   `index_keys` including `graph`; `build.json` holds the graph's record under `graph`.
 - Retrieval settings of `graph` and `hybrid-neighbors` live in a top-level `expansion` section (seed_units, max_units,
-  hops, fan_out, units_per_node, direction, relations, exclude_classes, seed, seed_triples, rank, damping,
+  hops, fan_out, units_per_node, seed_rest, direction, relations, exclude_classes, seed, seed_triples, rank, damping,
   passage_weight; window): not under `graph`, which is an index
   key, so tuning the expansion never rebuilds the graph. Both systems keep the hybrid context and add at most
   `expansion.max_units` chunks after it; the trace is `steps["expansion"]` (graphrag_ko.graph_retrieve).
@@ -90,14 +96,14 @@ Each stage ends with tests on the synthetic corpus passing, with no network.
 | M3 | `graph_extract` with cache and cost records, `resolve` | build works with the fake provider; schema violations are rejected and counted |
 | M4 | `graph_retrieve`, `graph` system, `hybrid-neighbors`, `measures` | retrieval-only runs compare the three systems |
 | M5 | blank templates, example configs and ontology, README | a fresh copy runs the quick start |
-| M6 | trial run in `../graphrag-ontology-test`, real models, the eight steps | numbers in the README |
+| M6 | trial run in `../graphrag-ontology-test`, real models, the eight steps | numbers in the README (done 2026-12-17) |
 
 `labkit_ko` behavior is the reference for M1: same result contract, same stable chunk IDs, stale index refused.
 
 ## 6. Schedule (proposed, deadline 2026-12-30)
 
-M1-M2 by 12/18, M3-M4 by 12/22, M5 by 12/23, M6 12/23-29, final report 12/30. The trial needs the owner's review of
-the golden set and step approvals. If time runs short, drop `ontology_induce` and PPR (cards D, E) and card F before
+All stages were done by 2026-12-17. The plan was: M1-M2 by 12/18, M3-M4 by 12/22, M5 by 12/23, M6 12/23-29, final report
+12/30. The trial needs the owner's review of the golden set and step approvals. If time runs short, drop `ontology_induce` and PPR (cards D, E) and card F before
 anything else; tests are not cut.
 
 ## 7. Evaluation
@@ -174,12 +180,33 @@ What changes here:
 6. No change to the evaluation design: reference-based judging, retrieval measures and per-type reports are what
    LightRAG's evaluation lacks.
 
+### 8.2 What the trial showed (2026-12-17)
+
+Korean statutes, 63 laws; numbers in the README, causes in the trial's `report/EVALUATION.md`.
+
+- Room first: on general questions only 2 of 96 test questions (7 of 98 on dev) had a missing article one link away from a
+  retrieved one. Count this before a graph card; it needs no model call.
+- At equal context size the graph's chunks replace the last hybrid ones; on general questions that cost more than it gained.
+- Added from the trial: `expansion.seed_rest`, nodes outside the corpus kept out of expansion, `answer.source_labels`,
+  `subparts`, `more`, `through`, `targets`, fixed short names, `eval_by_type --without-correct`, and the ontology and the
+  section name sent to the extraction model.
+
 ## 9. Open
 
+- **Links are chosen without the question.** Expansion follows a node's edges by the relations' order and then by the other
+  end's id, up to `fan_out`. In the trial (`fan_out: 1`) 6 penalty questions had the needed article one link away from a
+  retrieved one, and none was fetched: those articles have 4 to 12 links. Ranking a node's edges by the question (the
+  embedding of the reached chunk or of the triple) is not built.
+- A document may cite another one by a short name it never defines (a Korean decree writes `법 제N조` for its parent
+  act). Such a mention is left unlinked or, when the pattern has no `doc` group for it, keyed to the citing document
+  itself: a wrong edge that no check reports. Fix it in the ontology with a fixed short name for that document
+  (`aliases: {class, document, short, full}`) and `{{alias:Class}}` in the pattern's `doc` group. Finding these names
+  automatically is not built.
 - `ontology_induce` (card D) is not built. The ontology format is made for the rule builder: a relation's domain must
   be the document class or a class with `sections`, and its range needs `patterns` (or `gazetteer`). An ontology an
   LLM proposes has neither, and the `extract` builder checks the same file, so it needs those too. Before card D, the
   format needs an extract-only mode (domain and range any class, no patterns) with its own checks; that is a format
   change for the owner to decide.
 
-- Whether the trial folder is published (`rag-labkit-ko` published only the numbers).
+- The trial folder is prepared for publishing as `graphrag-ontology-test` (owner, 2026-12-17; not pushed yet). It holds no KoBLEX
+  file, golden set or statute text.

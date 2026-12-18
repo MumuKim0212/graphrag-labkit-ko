@@ -11,4 +11,5 @@ expansion:                      # graphrag_ko.graph_retrieve; not an index key
   hops: 1
   fan_out: 5
   # seed_units: 5               # default retrieval.k
+  # seed_rest: false            # where a section spans many chunks: its other chunks otherwise take the slots first
   # relations: [refers_to]      # default: every relation but `contains`

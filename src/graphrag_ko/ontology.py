@@ -30,10 +30,16 @@ The domain lives in this file, not in code: graphrag_ko.graph_rules reads only w
 Classes:
 - `name` (a word: letters, digits, `_`), `description` (required), `patterns` (mention regexes), `sections` (header
   regexes; a class with sections is a *span class*), `key` (default `{name}`), `gazetteer` (default false; needs
-  key `{name}`), `subparts` (regexes, default none).
+  key `{name}`), `subparts` (regexes, default none), `more` and `through` (one regex each, default none).
 - `subparts` name the parts inside one node of the class (paragraphs of an article) that the ontology does not model.
   A model's name that ends in them is the node without them (graphrag_ko.graph_extract, schema `ontology`); mention
   patterns do not need it, since they end before the part.
+- `more` finds the further items of a list inside one match of `patterns` (`「형법」 제1조, 제2조 및 제5조`: the pattern
+  covers the whole list, `more` is `제(?P<num>\\d+조)`). Each item is a mention of its own, in the document the first
+  item names. Without `more` the match is one mention, its first item.
+- `through` is the text between two items that means "to" (`(?:제\\d+항)?\\s*(?:부터|내지)\\s*`). Between two mentions
+  of one document that stand next to each other with exactly this between them, every node of the class found there by
+  `sections` is mentioned too. The class needs `sections`.
 - `key` is a template over the regex groups. A group named `x__1`, `x__2` fills `x` (Python allows a group name
   once per regex, so alternatives use suffixes). `{doc}` is the key of the document the match is in, unless the
   match has a `doc` group; every other field must be a group of every pattern and section of the class.
@@ -48,10 +54,14 @@ Relations: `name`, `domain`, `range` (class names), `description`, and how it is
 - `pattern` (default with `patterns`): a regex with a group `target` matches inside a span of `domain` and the
   group covers a mention of `range`. A mention used by a pattern relation is not also counted by a `mention`
   relation with the same domain and range (a definition is not also a use).
+- `targets` (rule `pattern` only): `longest` (default: of the mentions the `target` group covers, the longest one) or
+  `all` (each of them: a `target` that covers a list or a range).
 - `max_targets` (optional): at most this many targets per source node; graphrag_ko.graph_validate reports more.
 
 Aliases: `class` and `pattern` with groups `full` and `short`; the short name stands for the full one in the
-document where it is defined (`(이하 "주차장조례"라 한다)`). Group values everywhere pass through this map.
+document where it is defined (`(이하 "주차장조례"라 한다)`). Group values everywhere pass through this map. A document that
+uses a short name without defining it gets an entry `class`, `document` (its key), `short`, `full` instead; a definition
+in the text wins over it.
 
 `load()` refuses a file that breaks any of this, naming the place; it never guesses.
 """
@@ -82,6 +92,8 @@ class OntClass:
     key: str = "{name}"
     gazetteer: bool = False
     subparts: list[str] = field(default_factory=list)
+    more: str | None = None
+    through: str | None = None
 
     @property
     def is_span(self) -> bool:
@@ -100,12 +112,16 @@ class Relation:
     rule: str
     patterns: list[str] = field(default_factory=list)
     max_targets: int | None = None
+    targets: str = "longest"
 
 
 @dataclass
 class Alias:
     cls: str
-    pattern: str
+    pattern: str | None = None
+    document: str | None = None  # with short and full: a fixed short name of this document
+    short: str | None = None
+    full: str | None = None
 
 
 @dataclass
@@ -180,13 +196,14 @@ def _load_class(raw, i: int, class_names: set[str]) -> OntClass:
     where = f"classes[{i}]"
     if not isinstance(raw, dict):
         raise OntologyError(f"{where} must be a mapping")
-    unknown = set(raw) - {"name", "description", "patterns", "sections", "key", "gazetteer", "subparts"}
+    unknown = set(raw) - {"name", "description", "patterns", "sections", "key", "gazetteer", "subparts", "more", "through"}
     if unknown:
         raise OntologyError(f"{where}: unknown keys {sorted(unknown)}")
     c = OntClass(name=_name(raw.get("name"), f"{where}.name"), description=_text(raw.get("description"), f"{where}.description"),
                  patterns=_texts(raw.get("patterns"), f"{where}.patterns"), sections=_texts(raw.get("sections"), f"{where}.sections"),
                  key=_text(raw.get("key", "{name}"), f"{where}.key"), gazetteer=raw.get("gazetteer", False),
-                 subparts=_texts(raw.get("subparts"), f"{where}.subparts"))
+                 subparts=_texts(raw.get("subparts"), f"{where}.subparts"),
+                 **{k: _text(raw[k], f"{where}.{k}") for k in ("more", "through") if k in raw})
     if not isinstance(c.gazetteer, bool):
         raise OntologyError(f"{where}.gazetteer must be true or false")
     if c.gazetteer and (c.key != "{name}" or not c.patterns):
@@ -205,6 +222,16 @@ def _load_class(raw, i: int, class_names: set[str]) -> OntClass:
             missing = needed - _fields(_check_regex(p, f"{where}.{kind}[{j}]", class_names))
             if missing:
                 raise OntologyError(f"{where}.{kind}[{j}] has no group for key field(s) {sorted(missing)} of {c.key!r}")
+    if c.more is not None:
+        fields = _fields(_check_regex(c.more, f"{where}.more", class_names))
+        if not c.patterns or "doc" in fields or needed - fields:
+            raise OntologyError(f"{where}.more needs `patterns` and groups for the key field(s) {sorted(needed)}, without "
+                                "`doc` (an item belongs to the document the first item names)")
+    if c.through is not None:
+        if not c.patterns or not c.sections:
+            raise OntologyError(f"{where}.through needs `patterns` (the two ends) and `sections` (what lies between them)")
+        if _check_regex(c.through, f"{where}.through", class_names).fullmatch(""):
+            raise OntologyError(f"{where}.through matches an empty text: {c.through!r}")
     return c
 
 
@@ -212,7 +239,7 @@ def _load_relation(raw, i: int, classes: dict[str, OntClass], document_class: st
     where = f"relations[{i}]"
     if not isinstance(raw, dict):
         raise OntologyError(f"{where} must be a mapping")
-    unknown = set(raw) - {"name", "domain", "range", "description", "rule", "patterns", "max_targets"}
+    unknown = set(raw) - {"name", "domain", "range", "description", "rule", "patterns", "max_targets", "targets"}
     if unknown:
         raise OntologyError(f"{where}: unknown keys {sorted(unknown)}")
     patterns = _texts(raw.get("patterns"), f"{where}.patterns")
@@ -220,7 +247,7 @@ def _load_relation(raw, i: int, classes: dict[str, OntClass], document_class: st
                  range=_text(raw.get("range"), f"{where}.range"),
                  description=_text(raw.get("description"), f"{where}.description"),
                  rule=raw.get("rule", "pattern" if patterns else "mention"), patterns=patterns,
-                 max_targets=raw.get("max_targets"))
+                 max_targets=raw.get("max_targets"), targets=raw.get("targets", "longest"))
     for end in ("domain", "range"):
         if getattr(r, end) not in classes:
             raise OntologyError(f"{where} ({r.name}).{end} {getattr(r, end)!r} is not a class")
@@ -239,6 +266,8 @@ def _load_relation(raw, i: int, classes: dict[str, OntClass], document_class: st
     for j, p in enumerate(patterns):
         if "target" not in _check_regex(p, f"{where}.patterns[{j}]", set(classes)).groupindex:
             raise OntologyError(f"{where}.patterns[{j}] needs a group named `target`")
+    if r.targets not in ("longest", "all") or ("targets" in raw and r.rule != "pattern"):
+        raise OntologyError(f"{where} ({r.name}).targets must be longest or all, and only rule `pattern` takes it")
     if r.max_targets is not None and (isinstance(r.max_targets, bool) or not isinstance(r.max_targets, int)
                                       or r.max_targets < 1):
         raise OntologyError(f"{where} ({r.name}).max_targets must be a whole number of at least 1")
@@ -283,10 +312,14 @@ def load(path: str | Path, root: Path | None = None) -> Ontology:
         raise OntologyError(f"relations named twice: {sorted({n for n in rel_names if rel_names.count(n) > 1})}")
     aliases = []
     for i, ra in enumerate(raw.get("aliases") or []):
-        if not isinstance(ra, dict) or set(ra) != {"class", "pattern"}:
-            raise OntologyError(f"aliases[{i}] must be a mapping with exactly `class` and `pattern`")
+        if not isinstance(ra, dict) or set(ra) not in ({"class", "pattern"}, {"class", "document", "short", "full"}):
+            raise OntologyError(f"aliases[{i}] must be a mapping with exactly `class` and `pattern`, or `class`, "
+                                "`document`, `short` and `full`")
         if ra["class"] not in classes:
             raise OntologyError(f"aliases[{i}].class {ra['class']!r} is not a class")
+        if "document" in ra:
+            aliases.append(Alias(cls=ra["class"], **{k: _text(ra[k], f"aliases[{i}].{k}") for k in ("document", "short", "full")}))
+            continue
         groups = _check_regex(_text(ra["pattern"], f"aliases[{i}].pattern"), f"aliases[{i}].pattern", set(classes)).groupindex
         if not {"full", "short"} <= set(groups):
             raise OntologyError(f"aliases[{i}].pattern needs groups `full` and `short`")

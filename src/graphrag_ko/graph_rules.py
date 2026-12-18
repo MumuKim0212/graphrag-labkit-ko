@@ -16,8 +16,11 @@ Per document, in two passes:
    b. Mentions: every pattern match of every class. Matches of one class that overlap keep the longest; a match that
       overlaps a header of its own class is that header, not a mention. Then gazetteer names as plain text, dropped
       where they overlap any pattern mention (`장애인` inside `「장애인복지법」`).
+      A class with `more` splits a kept match into its items (a list after one document name); one with `through` adds
+      the spans between the two ends of a range.
    c. Relations: `contains` from each span to the innermost span of the domain class around its header; `pattern`
-      where a relation regex matches and its `target` group covers a mention of the range class (the longest one);
+      where a relation regex matches and its `target` group covers a mention of the range class (the longest one, or
+      each with `targets: all`);
       `mention` for every other mention of the range class. The source is the innermost span of the domain class
       around the match. A node is never linked to itself.
 
@@ -139,6 +142,8 @@ class Mention:
     end: int
     text: str
     gazetteer: bool = False
+    doc: str = ""  # the key of the document the mention names
+    match: re.Match | None = None
 
 
 class _Builder:
@@ -214,7 +219,7 @@ class _Builder:
         maps = {}
         for doc in self.docs:
             per_class: dict[str, dict[str, str]] = defaultdict(dict)
-            for alias in self.o.aliases:
+            for alias in (a for a in self.o.aliases if a.pattern):
                 for m in compile_pattern(alias.pattern).finditer(doc.text):
                     short, full = _flat(m.group("short")), _flat(m.group("full"))
                     if not short or not full or short == full:
@@ -228,7 +233,12 @@ class _Builder:
                     if unit and not known:
                         self.aliases.append({"class": alias.cls, "short": short, "full": full, "source": doc.file,
                                              "provenance": [unit], "evidence": _flat(m.group(0))[:EVIDENCE_CHARS]})
+            for alias in (a for a in self.o.aliases if a.document == doc.key):
+                per_class[alias.cls].setdefault(alias.short, alias.full)
             maps[doc.file] = per_class
+        unknown = {a.document for a in self.o.aliases if a.document} - {d.key for d in self.docs}
+        if unknown:
+            raise ValueError(f"aliases name documents the corpus does not have: {sorted(unknown)}")
         return maps
 
     def gazetteer_names(self, maps) -> dict[str, set[str]]:
@@ -260,7 +270,28 @@ class _Builder:
                 out.append(Span(cls.name, headers[s][1], s, end, headers[s][0], headers[s][2]))
         return out
 
-    def mentions(self, doc: Document, spans: list[Span], shorts, flat_aliases, gazetteer) -> list[Mention]:
+    def items(self, cls, m: Mention, text: str, flat_aliases) -> list[Mention]:
+        """The items of a list that one match covers (`more`); the first keeps the match's own key."""
+        first = max(m.match.end(g) for g in m.match.groupdict() if group_field(g) in cls.key_fields())
+        out = [Mention(m.cls, m.key, m.start, first, text[m.start:first], doc=m.doc)]
+        for x in compile_pattern(cls.more).finditer(text, first, m.end):
+            key = key_of(self.o, cls.name, x, m.doc, flat_aliases)
+            if key:
+                out.append(Mention(m.cls, key, x.start(), x.end(), x.group(0), doc=m.doc))
+        return out
+
+    def between(self, cls, found: list[Mention], text: str, order: dict) -> list[Mention]:
+        """The spans between the two ends of each range (`through`), as mentions that cover the whole range."""
+        out, through = [], compile_pattern(cls.through)
+        mine = sorted((m for m in found if m.cls == cls.name), key=lambda m: m.start)
+        for a, b in zip(mine, mine[1:]):
+            places = order.get((cls.name, b.doc), {})
+            if a.doc == b.doc and a.key in places and b.key in places and through.fullmatch(text, a.end, b.start):
+                keys = list(places)[places[a.key] + 1: places[b.key]]
+                out += [Mention(cls.name, k, a.start, b.end, text[a.start:b.end], doc=a.doc) for k in keys]
+        return out
+
+    def mentions(self, doc: Document, spans: list[Span], shorts, flat_aliases, gazetteer, order) -> list[Mention]:
         """Overlaps are checked against coverage masks of the document (one byte per character), not pairwise."""
         found: list[Mention] = []
         any_mention = bytearray(len(doc.text))
@@ -276,13 +307,16 @@ class _Builder:
                         continue
                     key = self.key(cls.name, m, doc, flat_aliases)
                     if key:
-                        candidates.append(Mention(cls.name, key, m.start(), m.end(), m.group(0)))
+                        candidates.append(Mention(cls.name, key, m.start(), m.end(), m.group(0),
+                                                  doc=named_document(m, doc.key, flat_aliases), match=m))
             kept = bytearray(len(doc.text))
             for c in sorted(candidates, key=lambda c: (-(c.end - c.start), c.start)):
                 if not any(kept[c.start:c.end]):
                     kept[c.start:c.end] = b"\x01" * (c.end - c.start)
                     any_mention[c.start:c.end] = b"\x01" * (c.end - c.start)
-                    found.append(c)
+                    found += self.items(cls, c, doc.text, flat_aliases) if cls.more else [c]
+            if cls.through:
+                found += self.between(cls, found, doc.text, order)
         for cls_name, names in gazetteer.items():
             if not names:
                 continue
@@ -298,10 +332,9 @@ class _Builder:
         inside = [s for s in spans if s.cls == cls and s.start <= pos < s.end and s is not exclude]
         return max(inside, key=lambda s: (s.start, -(s.end - s.start)), default=None)
 
-    def document(self, doc: Document, maps, gazetteer) -> None:
+    def document(self, doc: Document, maps, gazetteer, spans: list[Span], order) -> None:
         shorts = {c: list(per) for c, per in maps[doc.file].items()}
         flat_aliases = {s: f for per in maps[doc.file].values() for s, f in per.items()}
-        spans = self.spans(doc, shorts, flat_aliases)
         span_node = {}
         for s in spans:
             nid = self.node(s.cls, s.key)
@@ -309,7 +342,7 @@ class _Builder:
             self.spans_found.add(nid)
             self.add_units(nid, self.span_units(doc, s.start, s.end))
             self.stats["spans"] += 1
-        mentions = self.mentions(doc, spans, shorts, flat_aliases, gazetteer)
+        mentions = self.mentions(doc, spans, shorts, flat_aliases, gazetteer, order)
         self.stats["mentions"] += len(mentions)
         for m in mentions:
             nid = self.node(m.cls, m.key)
@@ -334,10 +367,12 @@ class _Builder:
                     if not inside or source is None:
                         self.stats["pattern_matches_without_target"] += 1
                         continue
-                    target = max(inside, key=lambda x: (x.end - x.start, -x.start))
-                    used.add((r.domain, r.range, target.start, target.end))
-                    self.edge(span_node[id(source)], r.name, self.node(target.cls, target.key), self.unit(doc, target.start),
-                              m.group(0))
+                    if r.targets == "longest":
+                        inside = [max(inside, key=lambda x: (x.end - x.start, -x.start))]
+                    for target in inside:
+                        used.add((r.domain, r.range, target.start, target.end))
+                        self.edge(span_node[id(source)], r.name, self.node(target.cls, target.key),
+                                  self.unit(doc, target.start), m.group(0))
         for r in (r for r in self.o.relations if r.rule == "mention"):
             for m in (x for x in mentions if x.cls == r.range and (r.domain, r.range, x.start, x.end) not in used):
                 source = self.around(spans, r.domain, m.start)
@@ -347,8 +382,14 @@ class _Builder:
     def build(self) -> tuple[list[dict], list[dict], list[dict], dict]:
         maps = self.alias_maps()
         gazetteer = self.gazetteer_names(maps)
+        spans, order = {}, defaultdict(dict)
         for doc in self.docs:
-            self.document(doc, maps, gazetteer)
+            shorts = {c: list(per) for c, per in maps[doc.file].items()}
+            spans[doc.file] = self.spans(doc, shorts, {s: f for per in maps[doc.file].values() for s, f in per.items()})
+            for s in spans[doc.file][1:]:  # [0] is the document
+                order[(s.cls, doc.key)].setdefault(s.key, len(order[(s.cls, doc.key)]))
+        for doc in self.docs:
+            self.document(doc, maps, gazetteer, spans[doc.file], order)
         span_classes = {n for n, c in self.o.classes.items() if c.is_span} | {self.o.document_class}
         order = self.chunks.order
         nodes = []
@@ -366,6 +407,14 @@ class _Builder:
             edges.append(e)
         aliases = sorted(self.aliases, key=lambda a: (a["source"], a["class"], a["short"]))
         return nodes, edges, aliases, dict(self.stats)
+
+
+def named_document(match: re.Match, doc_key: str, alias_map: dict[str, str]) -> str:
+    """The document a match names in a `doc` group, else the one it stands in."""
+    for group, value in match.groupdict().items():
+        if value is not None and group_field(group) == "doc":
+            return alias_map.get(_flat(value), _flat(value))
+    return doc_key
 
 
 def key_of(ontology: Ontology, cls: str, match: re.Match, doc_key: str, alias_map: dict[str, str]) -> str | None:
