@@ -10,7 +10,7 @@ documents. Read this when developing the template's own code. A project made fro
    graph retrieval, a hybrid baseline, the answer step, a judge.
 2. A project template: blank `report/`, `experiments/`, `golden/`, `results/`, placeholder configs; a task fills them.
 3. Tests that need no network: a synthetic Korean corpus with cross-references, fake models.
-4. A README with the numbers of one trial run (Korean statutes, run in the separate folder `../graphrag-ontology-test`; this
+4. A README with the numbers of one trial run (Korean statutes, run in the separate repository `graphrag-labkit-law`; this
    template holds no trial data, plan or results).
 
 Not in scope: a general pipeline framework, an ontology editor UI, a Neo4j or RDF server, several model providers.
@@ -96,7 +96,7 @@ Each stage ends with tests on the synthetic corpus passing, with no network.
 | M3 | `graph_extract` with cache and cost records, `resolve` | build works with the fake provider; schema violations are rejected and counted |
 | M4 | `graph_retrieve`, `graph` system, `hybrid-neighbors`, `measures` | retrieval-only runs compare the three systems |
 | M5 | blank templates, example configs and ontology, README | a fresh copy runs the quick start |
-| M6 | trial run in `../graphrag-ontology-test`, real models, the eight steps | numbers in the README (done 2026-12-17) |
+| M6 | trial run in `graphrag-labkit-law`, real models, the eight steps | numbers in the README (done 2026-12-17) |
 
 `labkit_ko` behavior is the reference for M1: same result contract, same stable chunk IDs, stale index refused.
 
@@ -208,5 +208,5 @@ Korean statutes, 63 laws; numbers in the README, causes in the trial's `report/E
   format needs an extract-only mode (domain and range any class, no patterns) with its own checks; that is a format
   change for the owner to decide.
 
-- The trial folder is prepared for publishing as `graphrag-ontology-test` (owner, 2026-12-17; not pushed yet). It holds no KoBLEX
+- The trial repository is prepared for publishing as `graphrag-labkit-law` (owner, 2026-12-17; not pushed yet). It holds no KoBLEX
   file, golden set or statute text.
